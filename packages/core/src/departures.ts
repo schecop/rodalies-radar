@@ -1,5 +1,5 @@
 import type { Snapshot, TrainStatus } from './normalize.ts';
-import type { ScheduledTrip, StopTime, Timetable } from './static.ts';
+import { tripOn, type ScheduledTrip, type StopTime, type Timetable } from './static.ts';
 
 /**
  * Next trains between two stations, from the timetable, with live delays layered on top.
@@ -85,29 +85,40 @@ export function nextTrains(
   now: Date,
   { limit = 3, lookBackSec = 0, horizonSec = 3 * 3600, line }: NextTrainsOptions = {},
 ): Departure[] {
-  const today = madridClock(now).date;
-  const dates = new Set([shiftDate(today, -1), today, shiftDate(today, 1)]);
   const nowMs = now.getTime();
+  // Service days that can have departures in the window. The day before counts too: its trips
+  // run past midnight ("24:05:00").
+  const dates: string[] = [];
+  const last = madridClock(new Date(nowMs + horizonSec * 1000)).date;
+  for (
+    let d = shiftDate(madridClock(new Date(nowMs - lookBackSec * 1000)).date, -1);
+    d <= last;
+    d = shiftDate(d, 1)
+  ) {
+    dates.push(d);
+  }
   const out: Departure[] = [];
-  for (const { trip, index } of timetable.callsByStation.get(fromId) ?? []) {
-    if (!dates.has(trip.serviceDate)) continue;
-    if (line && trip.line !== line) continue;
-    const from = trip.stops[index]!;
-    if (index === trip.stops.length - 1) continue; // terminates here
+  for (const { schedule, index } of timetable.callsByStation.get(fromId) ?? []) {
+    if (line && schedule.line !== line) continue;
+    if (index === schedule.stops.length - 1) continue; // terminates here
+    const from = schedule.stops[index]!;
     let to: StopTime | null = null;
     if (toId) {
-      to = trip.stops.slice(index + 1).find((s) => s.stopId === toId) ?? null;
+      to = schedule.stops.slice(index + 1).find((s) => s.stopId === toId) ?? null;
       if (!to) continue;
     }
-    const departsAt = serviceTimeToEpoch(trip.serviceDate, from.departure);
-    if (departsAt < nowMs - lookBackSec * 1000 || departsAt > nowMs + horizonSec * 1000) continue;
-    out.push({
-      trip,
-      from,
-      to,
-      departsAt,
-      arrivesAt: to ? serviceTimeToEpoch(trip.serviceDate, to.arrival) : null,
-    });
+    for (const date of dates) {
+      if (!schedule.dates.has(date)) continue;
+      const departsAt = serviceTimeToEpoch(date, from.departure);
+      if (departsAt < nowMs - lookBackSec * 1000 || departsAt > nowMs + horizonSec * 1000) continue;
+      out.push({
+        trip: tripOn(schedule, date)!,
+        from,
+        to,
+        departsAt,
+        arrivesAt: to ? serviceTimeToEpoch(date, to.arrival) : null,
+      });
+    }
   }
   return out.sort((a, b) => a.departsAt - b.departsAt).slice(0, limit);
 }

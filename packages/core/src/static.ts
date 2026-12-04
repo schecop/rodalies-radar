@@ -1,11 +1,22 @@
-import { parseRouteId, parseTripId, RODALIES_NUCLEO } from './normalize.ts';
+import { RODALIES, type Network } from './network.ts';
+import { parseRouteId, parseTripId } from './normalize.ts';
 
 /**
- * Static GTFS (Renfe Cercanías, `fomento_transit.zip`) reduced to Rodalies (núcleo 51).
+ * Static GTFS (Renfe Cercanías, `fomento_transit.zip`) reduced to one network (Rodalies is
+ * núcleo 51), stored as **schedules + calendar**.
  *
- * Pure: the caller reads the zip and feeds the text in. `stop_times.txt` is ~276 MB for all of
- * Spain, so it is fed line by line and only Rodalies rows are kept (~490k of ~5M).
- * Times are seconds from midnight of the service day and may pass 24:00 (GTFS allows "24:05:00").
+ * Renfe publishes one trip per train per day (~41k Rodalies trips for 30 days), but most trains
+ * run the same stops at the same times every day: there are only ~2.9k distinct schedules (Rodalies). A
+ * schedule is a train number with its exact stops and times; each one lists the dates it runs.
+ * A train that changes on some days (works, a minute later at weekends) has several schedules,
+ * its *variants*, with the same line and train number.
+ *
+ * Schedule ids are a hash of their content, so they are stable across daily files: comparing
+ * yesterday's file with today's tells exactly which trains change on which dates.
+ *
+ * Pure: the caller reads the zip and feeds the text in, in any order. `stop_times.txt` is
+ * ~276 MB for all of Spain, so it is fed line by line and only Rodalies rows are kept.
+ * Times are seconds from midnight of the service day and may pass 24:00 ("24:05:00").
  */
 
 export interface Station {
@@ -23,30 +34,92 @@ export interface StopTime {
   departure: number;
 }
 
-export interface ScheduledTrip {
-  tripId: string;
+export interface Schedule {
+  /** Content hash (line, train number, stops and times): stable across daily files. */
+  id: string;
   routeId: string;
   line: string;
   trainNumber: string;
-  /** Renfe uses one service id per day, so each trip runs on exactly one date: "YYYYMMDD". */
-  serviceDate: string;
   /** Last station's name, e.g. "Maçanet-Massanes". */
   headsign: string;
+  stops: StopTime[];
+  /** Dates it runs ("YYYYMMDD"), in ascending order. */
+  dates: Set<string>;
+  /** Renfe's trip id on each date: the key used by the real-time feed. */
+  tripIds: Map<string, string>;
+}
+
+/** One schedule on one date: what a commuter calls "the 7:50 train today". */
+export interface ScheduledTrip {
+  tripId: string;
+  scheduleId: string;
+  routeId: string;
+  line: string;
+  trainNumber: string;
+  serviceDate: string;
+  headsign: string;
+  /** Shared with the schedule: do not mutate. */
   stops: StopTime[];
 }
 
 export interface Timetable {
   stations: Map<string, Station>;
-  trips: Map<string, ScheduledTrip>;
-  /** Trips calling at each station, with the index of that call in `trip.stops`. */
-  callsByStation: Map<string, { trip: ScheduledTrip; index: number }[]>;
-  /** Last date covered by the calendar ("YYYYMMDD"): the feed must be refreshed before then. */
+  schedules: Map<string, Schedule>;
+  /** Schedules calling at each station, with the index of that call in `schedule.stops`. */
+  callsByStation: Map<string, { schedule: Schedule; index: number }[]>;
+  /** Real-time trip id → schedule and date. */
+  tripIndex: Map<string, { schedule: Schedule; date: string }>;
+  /** Dates covered by the calendar ("YYYYMMDD"). */
+  firstServiceDate: string | null;
   lastServiceDate: string | null;
+}
+
+export function tripOn(schedule: Schedule, date: string): ScheduledTrip | null {
+  const tripId = schedule.tripIds.get(date);
+  if (!tripId) return null;
+  return {
+    tripId,
+    scheduleId: schedule.id,
+    routeId: schedule.routeId,
+    line: schedule.line,
+    trainNumber: schedule.trainNumber,
+    serviceDate: date,
+    headsign: schedule.headsign,
+    stops: schedule.stops,
+  };
+}
+
+/** The scheduled trip behind a real-time trip id, or null if the timetable does not know it. */
+export function findTrip(timetable: Timetable, tripId: string): ScheduledTrip | null {
+  const hit = timetable.tripIndex.get(tripId);
+  return hit ? tripOn(hit.schedule, hit.date) : null;
+}
+
+/** Number of trips (schedule × date) in the timetable. */
+export function tripCount(timetable: Timetable): number {
+  return timetable.tripIndex.size;
 }
 
 /** Splits a GTFS CSV line. Renfe's files have no quoted fields (checked 4 Dec), only padding. */
 function cells(line: string): string[] {
   return line.split(',').map((c) => c.trim());
+}
+
+/**
+ * A fresh copy of a short string, shared by every equal value. Strings cut out of a big text
+ * (a 64 KB chunk of stop_times, the 20 MB trips.txt) can keep the whole text alive in V8; ids
+ * kept in the timetable are copied and interned so the source texts can be freed.
+ */
+function interner() {
+  const seen = new Map<string, string>();
+  return (s: string): string => {
+    let own = seen.get(s);
+    if (own === undefined) {
+      own = [...s].join('');
+      seen.set(own, own);
+    }
+    return own;
+  };
 }
 
 const stripBom = (s: string) => (s.charCodeAt(0) === 0xfeff ? s.slice(1) : s);
@@ -72,21 +145,51 @@ export function parseGtfsTime(t: string): number {
   return h * 3600 + m * 60 + (s ?? 0);
 }
 
-export function createTimetableBuilder() {
-  const rodaliesRoutes = new Set<string>();
-  const sequences = new Map<string, { seq: number; stop: StopTime }[]>();
+export function createTimetableBuilder(network: Network = RODALIES) {
+  const own = interner();
+  const networkRoutes = new Set<string>();
   const serviceDates = new Map<string, string>();
-  const trips = new Map<string, ScheduledTrip>();
   const allStops = new Map<string, { name: string; lat: number; lon: number }>();
-  let lastServiceDate: string | null = null;
-  let stHeader: Map<string, number> | null = null;
+  const tripRows: { tripId: string; routeId: string; serviceId: string }[] = [];
+  let tripHeader: { trip: number; route: number; service: number } | null = null;
+
+  /**
+   * A train's stop pattern (line, number, stops and times), shared by every day it runs the
+   * same way. Built as soon as a trip's rows end, so the ~490k stop_times rows never sit in
+   * memory at once: Renfe's file lists each trip's rows together.
+   */
+  interface Pattern {
+    signature: string;
+    line: string;
+    trainNumber: string;
+    stops: StopTime[];
+  }
+  const patterns = new Map<string, Pattern>();
+  const tripPattern = new Map<string, Pattern>();
+  let open: { tripId: string; rows: { seq: number; stop: StopTime }[] } | null = null;
+  let stHeader: { trip: number; stop: number; arr: number; dep: number; seq: number } | null = null;
+
+  function closeOpenTrip() {
+    if (!open) return;
+    const { tripId, rows: list } = open;
+    open = null;
+    const parsed = parseTripId(tripId);
+    if (parsed?.nucleo !== network.nucleo) return;
+    const stops = list.sort((a, b) => a.seq - b.seq).map((x) => x.stop);
+    const line = own(parsed.line);
+    const trainNumber = own(parsed.trainNumber);
+    const signature = scheduleSignature(line, trainNumber, stops);
+    let pattern = patterns.get(signature);
+    if (!pattern) patterns.set(signature, (pattern = { signature, line, trainNumber, stops }));
+    tripPattern.set(tripId, pattern);
+  }
 
   return {
     routes(text: string) {
       const { header, rows: rs } = rows(text);
       const id = col(header, 'route_id');
       for (const r of rs) {
-        if (parseRouteId(r[id]!)?.nucleo === RODALIES_NUCLEO) rodaliesRoutes.add(r[id]!);
+        if (parseRouteId(r[id]!)?.nucleo === network.nucleo) networkRoutes.add(r[id]!);
       }
     },
     calendar(text: string) {
@@ -95,11 +198,10 @@ export function createTimetableBuilder() {
       const start = col(header, 'start_date');
       const end = col(header, 'end_date');
       for (const r of rs) {
-        if (!r[id]!.startsWith(RODALIES_NUCLEO)) continue;
-        // One service id per day: start === end. Keep the start; flag anything else loudly.
+        if (!r[id]!.startsWith(network.nucleo)) continue;
+        // One service id per day: start === end. Anything else breaks our assumptions: fail loudly.
         if (r[start] !== r[end]) throw new Error(`static GTFS: multi-day service ${r[id]}`);
-        serviceDates.set(r[id]!, r[start]!);
-        if (!lastServiceDate || r[end]! > lastServiceDate) lastServiceDate = r[end]!;
+        serviceDates.set(own(r[id]!), own(r[start]!));
       }
     },
     stops(text: string) {
@@ -109,65 +211,114 @@ export function createTimetableBuilder() {
       const lat = col(header, 'stop_lat');
       const lon = col(header, 'stop_lon');
       for (const r of rs) {
-        allStops.set(r[id]!, { name: r[name]!, lat: Number(r[lat]), lon: Number(r[lon]) });
-      }
-    },
-    /** Needs routes() and calendar() first. */
-    trips(text: string) {
-      const { header, rows: rs } = rows(text);
-      const route = col(header, 'route_id');
-      const service = col(header, 'service_id');
-      const id = col(header, 'trip_id');
-      for (const r of rs) {
-        const parsed = parseTripId(r[id]!);
-        if (parsed?.nucleo !== RODALIES_NUCLEO || !rodaliesRoutes.has(r[route]!)) continue;
-        const serviceDate = serviceDates.get(r[service]!);
-        if (!serviceDate) continue;
-        trips.set(r[id]!, {
-          tripId: r[id]!,
-          routeId: r[route]!,
-          line: parsed.line,
-          trainNumber: parsed.trainNumber,
-          serviceDate,
-          headsign: '',
-          stops: [],
+        allStops.set(own(r[id]!), {
+          name: own(r[name]!),
+          lat: Number(r[lat]),
+          lon: Number(r[lon]),
         });
       }
     },
-    /** One line of stop_times.txt, header first. Needs trips() first. */
-    stopTimeLine(line: string) {
-      if (!stHeader) {
-        stHeader = new Map(cells(line).map((h, i) => [stripBom(h), i]));
+    /** All of trips.txt at once (tests, small files). */
+    trips(text: string) {
+      for (const line of text.split(/\r?\n/)) if (line.trim()) this.tripLine(line);
+    },
+    /** One line of trips.txt, header first. Only Rodalies rows are split (~41k of ~300k). */
+    tripLine(line: string) {
+      if (!tripHeader) {
+        const h = new Map(cells(line).map((c, i) => [stripBom(c), i]));
+        tripHeader = {
+          trip: col(h, 'trip_id'),
+          route: col(h, 'route_id'),
+          service: col(h, 'service_id'),
+        };
         return;
       }
-      if (!line.startsWith(RODALIES_NUCLEO)) return; // cheap filter before splitting
+      if (!line.startsWith(network.nucleo)) return; // route ids start with the núcleo
       const c = cells(line);
-      const trip = trips.get(c[col(stHeader, 'trip_id')]!);
-      if (!trip) return;
-      let pending = sequences.get(trip.tripId);
-      if (!pending) sequences.set(trip.tripId, (pending = []));
-      pending.push({
-        seq: Number(c[col(stHeader, 'stop_sequence')]),
+      const tripId = c[tripHeader.trip]!;
+      if (!tripId.startsWith(network.nucleo)) return;
+      tripRows.push({
+        tripId: own(tripId),
+        routeId: own(c[tripHeader.route]!),
+        serviceId: c[tripHeader.service]!,
+      });
+    },
+    /** One line of stop_times.txt, header first. */
+    stopTimeLine(line: string) {
+      if (!stHeader) {
+        const h = new Map(cells(line).map((c, i) => [stripBom(c), i]));
+        stHeader = {
+          trip: col(h, 'trip_id'),
+          stop: col(h, 'stop_id'),
+          arr: col(h, 'arrival_time'),
+          dep: col(h, 'departure_time'),
+          seq: col(h, 'stop_sequence'),
+        };
+        return;
+      }
+      if (!line.startsWith(network.nucleo)) return; // cheap filter before splitting
+      const c = cells(line);
+      const tripId = c[stHeader.trip]!;
+      if (open?.tripId !== tripId) {
+        closeOpenTrip();
+        if (tripPattern.has(tripId)) {
+          // Rows of one trip split across the file: our streaming assumption broke. Fail loudly
+          // (the service keeps the previous timetable) rather than build a wrong schedule.
+          throw new Error(`static GTFS: stop_times rows of ${tripId} are not contiguous`);
+        }
+        open = { tripId: own(tripId), rows: [] };
+      }
+      open.rows.push({
+        seq: Number(c[stHeader.seq]),
         stop: {
-          stopId: c[col(stHeader, 'stop_id')]!,
-          arrival: parseGtfsTime(c[col(stHeader, 'arrival_time')]!),
-          departure: parseGtfsTime(c[col(stHeader, 'departure_time')]!),
+          stopId: own(c[stHeader.stop]!),
+          arrival: parseGtfsTime(c[stHeader.arr]!),
+          departure: parseGtfsTime(c[stHeader.dep]!),
         },
       });
     },
     build(): Timetable {
+      closeOpenTrip();
+      const schedules = new Map<string, Schedule>();
+      const byPattern = new Map<Pattern, Schedule>();
+      const tripIndex: Timetable['tripIndex'] = new Map();
+      let firstServiceDate: string | null = null;
+      let lastServiceDate: string | null = null;
+
+      for (const { tripId, routeId, serviceId } of tripRows) {
+        const date = serviceDates.get(serviceId);
+        const pattern = tripPattern.get(tripId);
+        if (!date || !pattern || !networkRoutes.has(routeId)) continue;
+        let schedule = byPattern.get(pattern);
+        if (!schedule) {
+          const id = hash53(pattern.signature);
+          if (schedules.has(id)) throw new Error(`static GTFS: schedule id collision ${id}`);
+          const last = pattern.stops[pattern.stops.length - 1]!;
+          schedule = {
+            id,
+            routeId,
+            line: pattern.line,
+            trainNumber: pattern.trainNumber,
+            headsign: allStops.get(last.stopId)?.name ?? last.stopId,
+            stops: pattern.stops,
+            dates: new Set(),
+            tripIds: new Map(),
+          };
+          schedules.set(id, schedule);
+          byPattern.set(pattern, schedule);
+        }
+        schedule.dates.add(date);
+        schedule.tripIds.set(date, tripId);
+        tripIndex.set(tripId, { schedule, date });
+        if (!firstServiceDate || date < firstServiceDate) firstServiceDate = date;
+        if (!lastServiceDate || date > lastServiceDate) lastServiceDate = date;
+      }
+
       const stations = new Map<string, Station>();
       const callsByStation: Timetable['callsByStation'] = new Map();
-      for (const trip of trips.values()) {
-        const pending = sequences.get(trip.tripId);
-        if (!pending?.length) {
-          trips.delete(trip.tripId);
-          continue;
-        }
-        trip.stops = pending.sort((a, b) => a.seq - b.seq).map((p) => p.stop);
-        const last = trip.stops[trip.stops.length - 1]!;
-        trip.headsign = allStops.get(last.stopId)?.name ?? last.stopId;
-        trip.stops.forEach((s, index) => {
+      for (const schedule of schedules.values()) {
+        schedule.dates = new Set([...schedule.dates].sort());
+        schedule.stops.forEach((s, index) => {
           let station = stations.get(s.stopId);
           if (!station) {
             const info = allStops.get(s.stopId);
@@ -180,16 +331,47 @@ export function createTimetableBuilder() {
             };
             stations.set(s.stopId, station);
           }
-          if (!station.lines.includes(trip.line)) station.lines.push(trip.line);
+          if (!station.lines.includes(schedule.line)) station.lines.push(schedule.line);
           let calls = callsByStation.get(s.stopId);
           if (!calls) callsByStation.set(s.stopId, (calls = []));
-          calls.push({ trip, index });
+          calls.push({ schedule, index });
         });
       }
       for (const s of stations.values()) s.lines.sort(compareLines);
-      return { stations, trips, callsByStation, lastServiceDate };
+      return {
+        stations,
+        schedules,
+        callsByStation,
+        tripIndex,
+        firstServiceDate,
+        lastServiceDate,
+      };
     },
   };
+}
+
+function scheduleSignature(line: string, trainNumber: string, stops: StopTime[]): string {
+  return [line, trainNumber, ...stops.map((s) => `${s.stopId}@${s.arrival}/${s.departure}`)].join(
+    '|',
+  );
+}
+
+/**
+ * cyrb53: a fast 53-bit string hash in plain JS. Used instead of node:crypto because creating
+ * 41k native hash objects during a load piled up ~200 MB of native memory before the GC freed
+ * them, and so `core` stays free of Node-only imports. Collisions are checked, never assumed.
+ */
+export function hash53(str: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, '0');
 }
 
 /** R1 < R2 < R2N < R2S < R3 … < R11 < R13 < RG1 < RL3 < RT1. */

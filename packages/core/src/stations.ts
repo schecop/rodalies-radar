@@ -1,3 +1,4 @@
+import { RODALIES, type Network } from './network.ts';
 import type { Station } from './static.ts';
 
 /**
@@ -93,6 +94,7 @@ export function findStations(
   stations: Iterable<Station>,
   query: string,
   limit = 5,
+  network: Network = RODALIES,
 ): StationMatch[] {
   const q = stationTokens(query);
   if (q.length === 0) return [];
@@ -106,7 +108,7 @@ export function findStations(
     // Prefer names fully covered by the query ("Sants" → "Barcelona-Sants" over nothing else;
     // "Mollet" → both Mollet stations tie, which is what we want).
     const covered = n
-      .filter((nt) => nt !== 'barcelona')
+      .filter((nt) => !network.cityWords.includes(nt))
       .every((nt) => q.some((qt) => wordScore(qt, nt) >= 0.7));
     const score = matched * 0.9 + (covered ? 0.1 : 0);
     out.push({ station, score: Math.round(score * 100) / 100 });
@@ -120,8 +122,12 @@ export function findStations(
  * The single station a query names, or null when it is ambiguous or unknown: the bot must then
  * show the candidates and ask.
  */
-export function resolveStation(stations: Iterable<Station>, query: string): Station | null {
-  const [best, second] = findStations(stations, query, 2);
+export function resolveStation(
+  stations: Iterable<Station>,
+  query: string,
+  network: Network = RODALIES,
+): Station | null {
+  const [best, second] = findStations(stations, query, 2, network);
   if (!best || best.score < 0.7) return null;
   if (second && second.score >= best.score) return null;
   return best.station;

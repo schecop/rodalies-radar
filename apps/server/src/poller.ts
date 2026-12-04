@@ -11,6 +11,7 @@ import {
   FeedUnavailableError,
   serializeSnapshot,
   type FeedEvent,
+  type Network,
   type SerializedSnapshot,
   type Snapshot,
 } from '@rodalies-radar/core';
@@ -28,7 +29,9 @@ export interface PollResult {
 export interface PollerOptions {
   intervalMs?: number;
   maxBackoffMs?: number;
-  rodaliesStops?: ReadonlySet<string>;
+  network: Network;
+  /** The network's station ids, from the timetable (stop ids do not identify the núcleo). */
+  networkStops?: ReadonlySet<string>;
   onPoll?: (result: PollResult) => Promise<void> | void;
   onUnavailable?: (error: FeedUnavailableError, downSince: Date) => Promise<void> | void;
 }
@@ -46,7 +49,7 @@ export class Poller {
 
   constructor(
     private readonly db: Db,
-    private readonly options: PollerOptions = {},
+    private readonly options: PollerOptions,
   ) {
     this.intervalMs = options.intervalMs ?? 30_000;
     this.maxBackoffMs = options.maxBackoffMs ?? 5 * 60_000;
@@ -71,7 +74,12 @@ export class Poller {
         fetchFeed('alerts'),
         fetchFeed('tripUpdates'),
       ]);
-      const snapshot = buildSnapshot(alerts, tripUpdates, this.options.rodaliesStops);
+      const snapshot = buildSnapshot(
+        alerts,
+        tripUpdates,
+        this.options.networkStops,
+        this.options.network,
+      );
       const events = diffSnapshots(this.current, snapshot);
       const detectedAt = new Date();
       const fetchMs = detectedAt.getTime() - started;

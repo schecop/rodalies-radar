@@ -7,7 +7,7 @@
 import { type FeedEvent } from '@rodalies-radar/core';
 import { config } from './config.ts';
 import { connect, runMigrations } from './db/index.ts';
-import { ensureStaticGtfs, loadTimetable } from './gtfs.ts';
+import { TimetableService } from './gtfs.ts';
 import { Poller } from './poller.ts';
 
 function describe(e: FeedEvent): string {
@@ -29,11 +29,14 @@ function describe(e: FeedEvent): string {
 
 const { db, close } = connect();
 await runMigrations(db);
-const timetable = await loadTimetable((await ensureStaticGtfs(config.dataDir + 'gtfs/')).path);
+const timetables = new TimetableService(config.dataDir + 'gtfs/', { network: config.network });
+await timetables.start();
+const timetable = timetables.timetable;
 const stamp = () => new Date().toLocaleTimeString('es-ES');
 
 const poller = new Poller(db, {
-  rodaliesStops: new Set(timetable.stations.keys()),
+  network: config.network,
+  networkStops: new Set(timetable.stations.keys()),
   onPoll: ({ snapshot, events, fetchMs, feedAgeSec }) => {
     console.log(
       `\n[${stamp()}] ${snapshot.trains.size} Rodalies trains, ${snapshot.alerts.size} alerts · feed age ${feedAgeSec ?? '?'} s · fetch ${fetchMs} ms · ${events.length} events`,

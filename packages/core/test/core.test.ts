@@ -6,10 +6,15 @@ import {
   diffSnapshots,
   fetchFeed,
   FeedUnavailableError,
+  getNetwork,
+  NETWORKS,
   normalizeAlerts,
+  normalizeTrains,
+  RODALIES,
   parseRouteId,
   parseTripId,
   type Alert,
+  type Network,
   type Snapshot,
   type TrainStatus,
 } from '../src/index.ts';
@@ -150,5 +155,31 @@ describe('fetchFeed', () => {
     const ok = async () => new Response(bytes, { status: 200 });
     const feed = await fetchFeed('alerts', { fetch: ok });
     expect(feed.entity.length).toBeGreaterThan(0);
+  });
+});
+
+describe('networks', () => {
+  // Not a launch network: only proves another núcleo is configuration, not code.
+  const sevilla: Network = {
+    id: 'sevilla-test',
+    name: 'Cercanías Sevilla',
+    nucleo: '30',
+    cityWords: ['sevilla'],
+    languages: ['es'],
+  };
+
+  it('reads another núcleo from the same feeds with a different Network', () => {
+    const trains = normalizeTrains(fixture('trip_updates'), sevilla);
+    expect(trains.size).toBeGreaterThan(0);
+    for (const t of trains.values()) expect(t.tripId.startsWith('30')).toBe(true);
+    // Bellavista (51111) is a Seville stop: its stop-only alert belongs to Sevilla's stops.
+    const alerts = normalizeAlerts(fixture('alerts'), new Set(['51111']), sevilla);
+    expect([...alerts.values()].some((a) => a.stopIds.includes('51111'))).toBe(true);
+  });
+
+  it('serves Rodalies only at launch, and rejects unknown networks loudly', () => {
+    expect(Object.keys(NETWORKS)).toEqual(['rodalies']);
+    expect(getNetwork('rodalies')).toBe(RODALIES);
+    expect(() => getNetwork('madrid')).toThrow(/unknown network "madrid"/);
   });
 });

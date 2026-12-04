@@ -1,8 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { DecodedFeed } from './feeds.ts';
-
-/** Rodalies de Catalunya is Cercanías núcleo 51 in Renfe's data. */
-export const RODALIES_NUCLEO = '51';
+import { RODALIES, type Network } from './network.ts';
 
 // Route ids look like "51T0002R1" or "51T0110RT2" (space-padded in the static GTFS).
 const ROUTE_RE = /^(\d{2})T\d{4}([A-Z][A-Z0-9]*)$/;
@@ -55,13 +53,15 @@ export interface Snapshot {
 const ALL_LINES_THRESHOLD = 10;
 
 /**
- * Keeps the Rodalies alerts and merges duplicate ids (Renfe repeats an id, e.g. once for the
+ * Keeps the network's alerts and merges duplicate ids (Renfe repeats an id, e.g. once for the
  * affected line and once tagged to every line). Stop-only alerts are kept only when the stop is
- * a Rodalies stop: stop id prefixes do not identify the núcleo (51111 is Bellavista, Seville).
+ * one of the network's stops: stop id prefixes do not identify the núcleo (51111 is Bellavista,
+ * Seville, not Rodalies).
  */
 export function normalizeAlerts(
   feed: DecodedFeed,
-  rodaliesStops: ReadonlySet<string> = new Set(),
+  networkStops: ReadonlySet<string> = new Set(),
+  network: Network = RODALIES,
 ): Map<string, Alert> {
   const merged = new Map<
     string,
@@ -81,8 +81,8 @@ export function normalizeAlerts(
     for (const ie of alert.informedEntity ?? []) {
       const route = ie.routeId?.trim();
       const stop = ie.stopId?.trim();
-      if (route && parseRouteId(route)?.nucleo === RODALIES_NUCLEO) routeIds.add(route);
-      if (stop && rodaliesStops.has(stop)) stopIds.add(stop);
+      if (route && parseRouteId(route)?.nucleo === network.nucleo) routeIds.add(route);
+      if (stop && networkStops.has(stop)) stopIds.add(stop);
     }
     if (routeIds.size === 0 && stopIds.size === 0) continue;
     const text = pickText(alert.descriptionText) ?? pickText(alert.headerText) ?? '';
@@ -121,15 +121,18 @@ export function normalizeAlerts(
   return out;
 }
 
-/** Keeps the Rodalies trains, with their delay, next stop and cancellation. */
-export function normalizeTrains(feed: DecodedFeed): Map<string, TrainStatus> {
+/** Keeps the network's trains, with their delay, next stop and cancellation. */
+export function normalizeTrains(
+  feed: DecodedFeed,
+  network: Network = RODALIES,
+): Map<string, TrainStatus> {
   const out = new Map<string, TrainStatus>();
   for (const entity of feed.entity) {
     const tu = entity.tripUpdate;
     const tripId = tu?.trip.tripId?.trim();
     if (!tu || !tripId) continue;
     const parsed = parseTripId(tripId);
-    if (parsed?.nucleo !== RODALIES_NUCLEO) continue;
+    if (parsed?.nucleo !== network.nucleo) continue;
     const next = tu.stopTimeUpdate?.[0];
     const event = next?.arrival ?? next?.departure;
     out.set(tripId, {
@@ -148,12 +151,13 @@ export function normalizeTrains(feed: DecodedFeed): Map<string, TrainStatus> {
 export function buildSnapshot(
   alertsFeed: DecodedFeed,
   tripUpdatesFeed: DecodedFeed,
-  rodaliesStops?: ReadonlySet<string>,
+  networkStops?: ReadonlySet<string>,
+  network: Network = RODALIES,
 ): Snapshot {
   return {
     feedTimestamp: tripUpdatesFeed.header.timestamp ?? alertsFeed.header.timestamp ?? null,
-    alerts: normalizeAlerts(alertsFeed, rodaliesStops),
-    trains: normalizeTrains(tripUpdatesFeed),
+    alerts: normalizeAlerts(alertsFeed, networkStops, network),
+    trains: normalizeTrains(tripUpdatesFeed, network),
   };
 }
 

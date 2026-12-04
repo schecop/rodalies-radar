@@ -1,3 +1,4 @@
+import { RODALIES, type Network } from './network.ts';
 import { stationTokens } from './stations.ts';
 import type { Alert } from './normalize.ts';
 import type { Station, Timetable } from './static.ts';
@@ -47,21 +48,25 @@ export interface TripScope {
 export function tripScope(timetable: Timetable, fromId: string, toId: string): TripScope {
   const lines = new Set<string>();
   const section = new Set<string>([fromId, toId]);
-  for (const { trip, index } of timetable.callsByStation.get(fromId) ?? []) {
-    const end = trip.stops.findIndex((s, i) => i > index && s.stopId === toId);
+  for (const { schedule, index } of timetable.callsByStation.get(fromId) ?? []) {
+    const end = schedule.stops.findIndex((s, i) => i > index && s.stopId === toId);
     if (end === -1) continue;
-    lines.add(trip.line);
-    for (const s of trip.stops.slice(index, end + 1)) section.add(s.stopId);
+    lines.add(schedule.line);
+    for (const s of schedule.stops.slice(index, end + 1)) section.add(s.stopId);
   }
   return { lines: [...lines].sort(), section };
 }
 
 /** Stations whose name appears in a text ("…entre Fabra i Puig y Montcada Bifurcació…"). */
-export function stationsMentioned(text: string, stations: Iterable<Station>): Set<string> {
+export function stationsMentioned(
+  text: string,
+  stations: Iterable<Station>,
+  network: Network = RODALIES,
+): Set<string> {
   const haystack = ` ${stationTokens(text).join(' ')} `;
   const out = new Set<string>();
   for (const s of stations) {
-    const words = stationTokens(s.name).filter((w) => w !== 'barcelona');
+    const words = stationTokens(s.name).filter((w) => !network.cityWords.includes(w));
     if (words.length === 0) continue;
     if (haystack.includes(` ${words.join(' ')} `)) out.add(s.id);
   }
@@ -82,8 +87,9 @@ export function alertAffectsTrip(
   alert: Alert,
   scope: TripScope,
   stations: Iterable<Station>,
+  network: Network = RODALIES,
 ): boolean {
-  const named = stationsMentioned(alert.text, stations);
+  const named = stationsMentioned(alert.text, stations, network);
   alert.stopIds.forEach((id) => named.add(id));
   const touchesSection = [...named].some((id) => scope.section.has(id));
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildSnapshot,
   createTimetableBuilder,
+  findTrip,
   findStations,
   formatMadridTime,
   madridClock,
@@ -10,6 +11,7 @@ import {
   planJourneys,
   resolveStation,
   serviceTimeToEpoch,
+  tripCount,
   withLive,
   type Snapshot,
   type Station,
@@ -27,6 +29,7 @@ const ROUTES = `route_id,route_short_name,route_long_name,route_type,route_color
 const CALENDAR = `service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date
 5137V,0,0,0,0,1,0,0,20261204,20261204
 5138S,0,0,0,0,0,1,0,20261205,20261205
+5139D,0,0,0,0,0,0,1,20261206,20261206
 3037V,0,0,0,0,1,0,0,20261204,20261204
 `;
 const STOPS = `stop_id,stop_name,stop_lat,stop_lon,wheelchair_boarding
@@ -42,9 +45,11 @@ const TRIPS = `route_id,service_id,trip_id,trip_headsign,wheelchair_accessible,b
 51T0003R2N,5137V,5137V28460R2N,       ,1,x,x
 51T0001R1,5137V,5137V25681R1,       ,1,x,x
 51T0007R2S,5138S,5138S28382R2S,       ,1,x,x
+51T0007R2S,5139D,5139D28382R2S,       ,1,x,x
 30T0001C1,3037V,3037V11111C1,       ,1,x,x
 `;
-// Rows deliberately out of sequence order; one trip runs past midnight.
+// Rows deliberately out of sequence order. Train 28382 runs the same schedule on Friday 4 and
+// Sunday 6, and a different one on Saturday 5 (past midnight, skipping Gavà): two variants.
 const STOP_TIMES = `trip_id,arrival_time,departure_time,stop_id,stop_sequence
 5137V28382R2S,20:12:00,20:12:00,71706,002
 5137V28382R2S,20:02:00,20:02:00,71705,001
@@ -55,6 +60,9 @@ const STOP_TIMES = `trip_id,arrival_time,departure_time,stop_id,stop_sequence
 5137V25681R1,20:30:00,20:31:00,71801,002
 5138S28382R2S,24:05:00,24:06:00,71705,001
 5138S28382R2S,24:20:00,24:20:00,71801,002
+5139D28382R2S,20:02:00,20:02:00,71705,001
+5139D28382R2S,20:12:00,20:12:00,71706,002
+5139D28382R2S,20:25:00,20:25:00,71801,003
 3037V11111C1,10:00:00,10:00:00,51111,001
 `;
 
@@ -75,17 +83,44 @@ describe('static timetable', () => {
   const tt = timetable();
 
   it('keeps only Rodalies trips and their stations, with the lines that serve them', () => {
-    expect([...tt.trips.keys()].every((id) => id.startsWith('51'))).toBe(true);
+    expect([...tt.tripIndex.keys()].every((id) => id.startsWith('51'))).toBe(true);
+    expect(tripCount(tt)).toBe(5);
     expect(tt.stations.has('51111')).toBe(false);
     expect(tt.stations.get('71801')?.lines).toEqual(['R1', 'R2N', 'R2S']);
-    expect(tt.lastServiceDate).toBe('20261205');
+    expect([tt.firstServiceDate, tt.lastServiceDate]).toEqual(['20261204', '20261206']);
+  });
+
+  it('stores a train that repeats as one schedule with its dates, and changes as variants', () => {
+    const variants = [...tt.schedules.values()].filter((s) => s.trainNumber === '28382');
+    expect(variants.map((v) => [...v.dates])).toEqual([['20261204', '20261206'], ['20261205']]);
+    expect(tt.schedules.size).toBe(4); // 5 trips, 4 distinct schedules
+    // Real-time trip ids still resolve, to the right schedule and date.
+    expect(findTrip(tt, '5139D28382R2S')).toMatchObject({
+      scheduleId: variants[0]!.id,
+      serviceDate: '20261206',
+    });
+    expect(findTrip(tt, '5199X99999R2S')).toBeNull();
+  });
+
+  it('gives schedules content ids that are stable across loads (for daily comparisons)', () => {
+    expect([...timetable().schedules.keys()]).toEqual([...tt.schedules.keys()]);
   });
 
   it('orders stops by sequence and names the headsign after the last stop', () => {
-    const trip = tt.trips.get('5137V28382R2S')!;
+    const trip = findTrip(tt, '5137V28382R2S')!;
     expect(trip.stops.map((s) => s.stopId)).toEqual(['71705', '71706', '71801']);
     expect(trip.headsign).toBe('Barcelona-Sants');
     expect(trip.serviceDate).toBe('20261204');
+  });
+
+  it('accepts the files in any order (the zip lists stop_times before trips)', () => {
+    const b = createTimetableBuilder();
+    for (const line of STOP_TIMES.split('\n')) if (line) b.stopTimeLine(line);
+    b.trips(TRIPS);
+    b.stops(STOPS);
+    b.calendar(CALENDAR);
+    b.routes(ROUTES);
+    expect([...b.build().schedules.keys()]).toEqual([...tt.schedules.keys()]);
   });
 
   it('parses GTFS times past midnight', () => {
@@ -111,6 +146,12 @@ describe('Madrid time', () => {
 
 describe('next trains and journeys', () => {
   const tt = timetable();
+
+  it('plans for another day the same way as for now', () => {
+    const sunday = new Date('2026-12-06T18:55:00Z'); // 19:55 in Madrid
+    const [d] = nextTrains(tt, '71705', '71801', sunday);
+    expect(d?.trip.tripId).toBe('5139D28382R2S');
+  });
 
   it('lists direct trains that call at the destination after the origin', () => {
     const d = nextTrains(tt, '71705', '71801', AT_8PM);

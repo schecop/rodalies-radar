@@ -10,12 +10,14 @@ import {
   nextTrains,
   planJourneys,
   resolveStation,
+  tripCount,
   withLive,
   type LiveDeparture,
   type Snapshot,
   type Timetable,
 } from '@rodalies-radar/core';
-import { ensureStaticGtfs, loadTimetable } from './gtfs.ts';
+import { config } from './config.ts';
+import { TimetableService } from './gtfs.ts';
 
 const [fromQuery, toQuery] = process.argv.slice(2);
 if (!fromQuery || !toQuery) {
@@ -24,18 +26,17 @@ if (!fromQuery || !toQuery) {
 }
 
 let t = Date.now();
-const gtfs = await ensureStaticGtfs(
-  new URL('../../../data/gtfs/', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'),
-);
-const timetable = await loadTimetable(gtfs.path);
+const service = new TimetableService(config.dataDir + 'gtfs/', { network: config.network });
+await service.start();
+const timetable = service.timetable;
 console.log(
-  `timetable: ${timetable.stations.size} stations, ${timetable.trips.size} trips, until ${timetable.lastServiceDate} · loaded in ${Date.now() - t} ms (${gtfs.downloaded ? 'downloaded' : `cached ${gtfs.fetchedAt.toISOString().slice(0, 16)}`})`,
+  `timetable: ${timetable.stations.size} stations, ${timetable.schedules.size} schedules (${tripCount(timetable)} trips), ${timetable.firstServiceDate}..${timetable.lastServiceDate} · loaded in ${Date.now() - t} ms · file from ${service.fetchedAt.toISOString().slice(0, 16)} · heap ${Math.round(process.memoryUsage().heapUsed / 1e6)} MB`,
 );
 
 function pick(tt: Timetable, query: string) {
-  const station = resolveStation(tt.stations.values(), query);
+  const station = resolveStation(tt.stations.values(), query, config.network);
   if (station) return station;
-  const candidates = findStations(tt.stations.values(), query);
+  const candidates = findStations(tt.stations.values(), query, 5, config.network);
   console.error(
     candidates.length
       ? `"${query}" is ambiguous: ${candidates.map((c) => `${c.station.name} (${c.score})`).join(', ')}`
@@ -50,7 +51,12 @@ console.log(`${from.name} [${from.lines.join(' ')}] → ${to.name} [${to.lines.j
 t = Date.now();
 let snapshot: Snapshot | null = null;
 try {
-  snapshot = buildSnapshot(await fetchFeed('alerts'), await fetchFeed('tripUpdates'));
+  snapshot = buildSnapshot(
+    await fetchFeed('alerts'),
+    await fetchFeed('tripUpdates'),
+    new Set(timetable.stations.keys()),
+    config.network,
+  );
   console.log(`live feed: ${snapshot.trains.size} trains · ${Date.now() - t} ms`);
 } catch (error) {
   console.log(`live feed NOT AVAILABLE: ${String(error)}`);
