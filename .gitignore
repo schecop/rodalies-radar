@@ -1,0 +1,16 @@
+# Secrets and operator notes: never committed
+.env
+private/
+*.key
+*.pem
+
+# Dependencies and builds
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Downloaded public data (re-fetchable) and run outputs
+data/raw/
+data/gtfs/
+runs/

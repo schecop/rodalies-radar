@@ -1,0 +1,15 @@
+{
+  "name": "@rodalies-radar/server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "poll": "tsx src/poll.ts"
+  },
+  "dependencies": {
+    "@rodalies-radar/core": "workspace:*"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.15"
+  }
+}

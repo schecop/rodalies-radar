@@ -1,0 +1,14 @@
+{
+  "name": "@rodalies-radar/core",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "gtfs-realtime-bindings": "^3.0.0"
+  }
+}
