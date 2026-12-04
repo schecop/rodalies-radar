@@ -4,12 +4,18 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "poll": "tsx src/poll.ts"
+    "poll": "tsx src/poll.ts",
+    "trains": "tsx src/trains.ts",
+    "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
-    "@rodalies-radar/core": "workspace:*"
+    "@rodalies-radar/core": "workspace:*",
+    "drizzle-orm": "^0.45.4",
+    "fflate": "^0.8.3",
+    "postgres": "^4.2.0"
   },
   "devDependencies": {
+    "drizzle-kit": "^0.31.11",
     "tsx": "^4.23.15"
   }
 }

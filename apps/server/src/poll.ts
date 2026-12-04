@@ -1,18 +1,14 @@
 /**
- * Live demo of the feed slice: polls Renfe every 30 s and prints Rodalies events.
- * Run: pnpm poll   (Ctrl+C to stop). The first poll prints every current alert as "new".
+ * Live demo of the feed slice: polls Renfe every 30 s, prints Rodalies events, and persists the
+ * last state in Postgres (docker compose up -d). Stop it and start it again: the first poll after
+ * a restart reports only what changed meanwhile, never the whole feed again.
+ * Run: pnpm poll   (Ctrl+C to stop; POLL_ONCE=1 for a single poll)
  */
-import {
-  buildSnapshot,
-  diffSnapshots,
-  fetchFeed,
-  FeedUnavailableError,
-  type FeedEvent,
-  type Snapshot,
-} from '@rodalies-radar/core';
-
-const INTERVAL_MS = 30_000;
-let previous: Snapshot | null = null;
+import { type FeedEvent } from '@rodalies-radar/core';
+import { config } from './config.ts';
+import { connect, runMigrations } from './db/index.ts';
+import { ensureStaticGtfs, loadTimetable } from './gtfs.ts';
+import { Poller } from './poller.ts';
 
 function describe(e: FeedEvent): string {
   switch (e.type) {
@@ -22,40 +18,49 @@ function describe(e: FeedEvent): string {
       const lines = e.alert.taggedAllLines
         ? `ALL (${e.alert.lines.length})`
         : e.alert.lines.join(',') || 'stops';
-      return `${e.type.padEnd(15)} ${e.alert.id} [${lines}] ${e.alert.text.slice(0, 110)}`;
+      return `${e.type.padEnd(15)} ${e.alert.id} [${lines}] ${e.alert.text.slice(0, 100)}`;
     }
-    case 'train_delayed':
-      return `${e.type.padEnd(15)} ${e.train.line} ${e.train.trainNumber} +${Math.round((e.train.delaySec ?? 0) / 60)} min (before ${e.previousDelaySec === null ? 'unseen' : `+${Math.round(e.previousDelaySec / 60)}`}) next stop ${e.train.nextStopId}`;
-    case 'train_recovered':
-      return `${e.type.padEnd(15)} ${e.train.line} ${e.train.trainNumber} back to +${Math.round((e.train.delaySec ?? 0) / 60)} min`;
+    case 'train_delay_changed':
+      return `delay           ${e.train.line} ${e.train.trainNumber} ${e.previousDelaySec === null ? 'new' : `+${Math.round(e.previousDelaySec / 60)}`} → +${Math.round((e.train.delaySec ?? 0) / 60)} min, next stop ${e.train.nextStopId}`;
     case 'train_cancelled':
-      return `${e.type.padEnd(15)} ${e.train.line} ${e.train.trainNumber} next stop ${e.train.nextStopId}`;
+      return `cancelled       ${e.train.line} ${e.train.trainNumber} next stop ${e.train.nextStopId}`;
   }
 }
 
-async function pollOnce(): Promise<void> {
-  const started = Date.now();
-  const stamp = new Date().toLocaleTimeString('es-ES');
-  try {
-    const [alerts, tripUpdates] = await Promise.all([
-      fetchFeed('alerts'),
-      fetchFeed('tripUpdates'),
-    ]);
-    const next = buildSnapshot(alerts, tripUpdates);
-    const events = diffSnapshots(previous, next);
-    const lagSec = next.feedTimestamp ? Math.round(Date.now() / 1000 - next.feedTimestamp) : null;
+const { db, close } = connect();
+await runMigrations(db);
+const timetable = await loadTimetable((await ensureStaticGtfs(config.dataDir + 'gtfs/')).path);
+const stamp = () => new Date().toLocaleTimeString('es-ES');
+
+const poller = new Poller(db, {
+  rodaliesStops: new Set(timetable.stations.keys()),
+  onPoll: ({ snapshot, events, fetchMs, feedAgeSec }) => {
     console.log(
-      `\n[${stamp}] ${next.trains.size} Rodalies trains, ${next.alerts.size} alerts · feed age ${lagSec ?? '?'} s · fetch ${Date.now() - started} ms · ${events.length} events`,
+      `\n[${stamp()}] ${snapshot.trains.size} Rodalies trains, ${snapshot.alerts.size} alerts · feed age ${feedAgeSec ?? '?'} s · fetch ${fetchMs} ms · ${events.length} events`,
     );
     for (const e of events) console.log('  ' + describe(e));
-    previous = next;
-  } catch (error) {
-    if (error instanceof FeedUnavailableError) {
-      // Never "no incidents": say the data is missing and keep the last good state.
-      console.log(`\n[${stamp}] NOT AVAILABLE: ${error.message} (keeping the last good state)`);
-    } else throw error;
-  }
-}
+  },
+  onUnavailable: (error, since) => {
+    // Never "no incidents": say the data is missing, since when, and keep the last good state.
+    console.log(
+      `\n[${stamp()}] NOT AVAILABLE since ${since.toLocaleTimeString('es-ES')}: ${error.message} · retry in ${Math.round(poller.nextDelayMs() / 1000)} s`,
+    );
+  },
+});
+const restoredAt = await poller.restore();
+console.log(
+  restoredAt
+    ? `restored the last state from ${restoredAt.toLocaleTimeString('es-ES')} (${poller.current?.alerts.size} alerts, ${poller.current?.trains.size} trains)`
+    : 'no saved state: the first poll reports everything as new',
+);
 
-await pollOnce();
-setInterval(() => void pollOnce(), INTERVAL_MS);
+if (process.env.POLL_ONCE) {
+  await poller.pollOnce();
+  await close();
+} else {
+  poller.start();
+  process.on('SIGINT', () => {
+    poller.stop();
+    void close().then(() => process.exit(0));
+  });
+}

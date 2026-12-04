@@ -1,21 +1,16 @@
 import type { Alert, Snapshot, TrainStatus } from './normalize.ts';
 
+/**
+ * What changed between two polls, as plain facts: no thresholds here. Whether a delay is worth a
+ * notification is a per-user decision (`policy.ts`); the train card shows the number as it is.
+ */
 export type FeedEvent =
   | { type: 'alert_new'; alert: Alert }
   | { type: 'alert_updated'; alert: Alert; previous: Alert }
   | { type: 'alert_cleared'; alert: Alert }
-  | { type: 'train_delayed'; train: TrainStatus; previousDelaySec: number | null }
-  | { type: 'train_recovered'; train: TrainStatus; previousDelaySec: number }
+  /** The train's delay changed (seconds), including the first time it is seen with one. */
+  | { type: 'train_delay_changed'; train: TrainStatus; previousDelaySec: number | null }
   | { type: 'train_cancelled'; train: TrainStatus };
-
-export interface DiffOptions {
-  /** A train counts as delayed from this many seconds late. */
-  delayThresholdSec: number;
-  /** Once delayed, a new event only when the delay grows by at least this much. */
-  delayStepSec: number;
-}
-
-export const DEFAULT_DIFF_OPTIONS: DiffOptions = { delayThresholdSec: 300, delayStepSec: 300 };
 
 /**
  * Compares two snapshots and returns what changed. Pure: the caller stores `next` as the new
@@ -23,11 +18,7 @@ export const DEFAULT_DIFF_OPTIONS: DiffOptions = { delayThresholdSec: 300, delay
  *
  * Trains that disappear are not events: a train leaves the feed when its trip ends.
  */
-export function diffSnapshots(
-  prev: Snapshot | null,
-  next: Snapshot,
-  options: DiffOptions = DEFAULT_DIFF_OPTIONS,
-): FeedEvent[] {
+export function diffSnapshots(prev: Snapshot | null, next: Snapshot): FeedEvent[] {
   const events: FeedEvent[] = [];
   const prevAlerts = prev?.alerts ?? new Map<string, Alert>();
   const prevTrains = prev?.trains ?? new Map<string, TrainStatus>();
@@ -48,15 +39,10 @@ export function diffSnapshots(
       if (!before?.cancelled) events.push({ type: 'train_cancelled', train });
       continue;
     }
+    const previousDelaySec = before?.delaySec ?? null;
     const delay = train.delaySec ?? 0;
-    const previousDelay = before?.delaySec ?? null;
-    const wasDelayed = (previousDelay ?? 0) >= options.delayThresholdSec;
-    if (delay >= options.delayThresholdSec) {
-      if (!wasDelayed || delay - (previousDelay ?? 0) >= options.delayStepSec) {
-        events.push({ type: 'train_delayed', train, previousDelaySec: previousDelay });
-      }
-    } else if (wasDelayed && before) {
-      events.push({ type: 'train_recovered', train, previousDelaySec: previousDelay ?? 0 });
+    if (before ? delay !== (previousDelaySec ?? 0) : delay !== 0) {
+      events.push({ type: 'train_delay_changed', train, previousDelaySec });
     }
   }
   return events;

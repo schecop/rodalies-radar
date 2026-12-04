@@ -165,3 +165,26 @@ function pickText(t: { translation?: { text: string; language?: string }[] } | u
 function hash(s: string): string {
   return createHash('sha256').update(s).digest('hex').slice(0, 16);
 }
+
+/** JSON-safe form of a snapshot, for persisting the last state. */
+export interface SerializedSnapshot {
+  feedTimestamp: number | null;
+  alerts: Alert[];
+  trains: TrainStatus[];
+}
+
+export function serializeSnapshot(s: Snapshot): SerializedSnapshot {
+  return {
+    feedTimestamp: s.feedTimestamp,
+    alerts: [...s.alerts.values()],
+    trains: [...s.trains.values()],
+  };
+}
+
+export function deserializeSnapshot(s: SerializedSnapshot): Snapshot {
+  return {
+    feedTimestamp: s.feedTimestamp,
+    alerts: new Map(s.alerts.map((a) => [a.id, a])),
+    trains: new Map(s.trains.map((t) => [t.tripId, t])),
+  };
+}

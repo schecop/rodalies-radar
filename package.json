@@ -12,7 +12,8 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
-    "poll": "pnpm --filter @rodalies-radar/server poll"
+    "poll": "pnpm --filter @rodalies-radar/server poll",
+    "trains": "pnpm --filter @rodalies-radar/server trains"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

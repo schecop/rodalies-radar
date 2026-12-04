@@ -119,16 +119,16 @@ describe('diff', () => {
     ]);
   });
 
-  it('reports a delay once, then only when it grows by a step, then the recovery', () => {
+  it('reports every delay change as a number, with no threshold, and cancellations once', () => {
     const types = (from: TrainStatus, to: TrainStatus) =>
       diffSnapshots(snap([], [from]), snap([], [to])).map((e) => e.type);
-    expect(types(train(0), train(240))).toEqual([]);
-    expect(types(train(0), train(360))).toEqual(['train_delayed']);
-    expect(types(train(360), train(420))).toEqual([]);
-    expect(types(train(360), train(720))).toEqual(['train_delayed']);
-    expect(types(train(720), train(60))).toEqual(['train_recovered']);
+    expect(types(train(0), train(0))).toEqual([]);
+    expect(types(train(0), train(60))).toEqual(['train_delay_changed']);
+    expect(types(train(300), train(240))).toEqual(['train_delay_changed']);
     expect(types(train(0), train(0, true))).toEqual(['train_cancelled']);
     expect(types(train(0, true), train(0, true))).toEqual([]);
+    const first = diffSnapshots(null, snap([], [train(120), { ...train(0), tripId: 'x' }]));
+    expect(first).toMatchObject([{ type: 'train_delay_changed', previousDelaySec: null }]);
   });
 });
 
