@@ -1,0 +1,190 @@
+/**
+ * The whole server in one process: timetable (nightly refresh), feed poller (30 s), watcher
+ * (cards and warnings), Telegram bot (long polling), chat agent, and an HTTP API for /health and
+ * the dashboard.
+ *
+ * Run: pnpm start   ·   QUIET=1 sends every message without sound (night testing).
+ */
+import { formatMadridTime, type Snapshot } from '@rodalies-radar/core';
+import { trace } from '@opentelemetry/api';
+import { Agent } from './agent/agent.ts';
+import { AnthropicLLM } from './agent/anthropic.ts';
+import { createBot, BOT_COMMANDS } from './bot/bot.ts';
+import { config, requireEnv } from './config.ts';
+import { connect, runMigrations } from './db/index.ts';
+import { TimetableService } from './gtfs.ts';
+import { createHttp } from './http.ts';
+import { Poller } from './poller.ts';
+import { Repo } from './repo.ts';
+import { startTracing } from './tracing.ts';
+import { Watcher, type FeedView, type Sender } from './watcher.ts';
+
+const log = (message: string, extra: Record<string, unknown> = {}) =>
+  console.log(JSON.stringify({ t: new Date().toISOString(), msg: message, ...extra }));
+
+const QUIET = process.env.QUIET === '1';
+/** Treat the feed as unavailable when the last good poll is older than this. */
+const STALE_MS = 3 * 60_000;
+
+const tracing = startTracing();
+log('starting', { network: config.network.id, quiet: QUIET, tracing: tracing.enabled });
+
+const { db, close } = connect();
+await runMigrations(db);
+const repo = new Repo(db);
+
+const timetables: TimetableService = new TimetableService(config.dataDir + 'gtfs/', {
+  network: config.network,
+  log: (m) => log(`timetable: ${m}`),
+  onChanges: (): void => watcher.timetableChanged(),
+});
+await timetables.start();
+timetables.scheduleDaily();
+log('timetable ready', {
+  schedules: timetables.timetable.schedules.size,
+  until: timetables.timetable.lastServiceDate,
+});
+
+/** What the watcher and the agent see: never a stale snapshot presented as current. */
+function feedView(now = new Date()): FeedView {
+  const snapshot: Snapshot | null = poller.current;
+  const fetchedAt = poller.lastOkAt;
+  const downSince =
+    poller.downSince ??
+    (fetchedAt && now.getTime() - fetchedAt.getTime() > STALE_MS ? fetchedAt : null) ??
+    (snapshot ? null : now);
+  return { snapshot, fetchedAt, downSince };
+}
+
+// ── Telegram ────────────────────────────────────────────────────────────────────────────────
+const llm = new AnthropicLLM(requireEnv('ANTHROPIC_API_KEY'));
+const agent = new Agent({
+  llm,
+  repo,
+  network: config.network,
+  timetable: () => timetables.timetable,
+  feed: () => feedView(),
+  config: {
+    ...(process.env.AGENT_MODEL ? { model: process.env.AGENT_MODEL } : {}),
+    ...(process.env.AGENT_DAILY_USD ? { globalDailyUsd: Number(process.env.AGENT_DAILY_USD) } : {}),
+  },
+  log,
+});
+
+const bot = createBot({
+  token: requireEnv('TELEGRAM_BOT_TOKEN'),
+  repo,
+  network: config.network,
+  timetable: () => timetables.timetable,
+  quiet: QUIET,
+  ask: async (input) => {
+    const a = await agent.ask(input);
+    log('agent turn', {
+      pseudonym: input.user.pseudonym,
+      outcome: a.outcome,
+      tools: a.tools,
+      ms: a.latencyMs,
+      usd: Number(a.costUsd.toFixed(6)),
+    });
+    return a.html;
+  },
+  log,
+});
+
+const html = { parse_mode: 'HTML' as const, link_preview_options: { is_disabled: true } };
+const sender: Sender = {
+  send: async (chatId, text, { silent }) =>
+    (await bot.api.sendMessage(chatId, text, { ...html, disable_notification: silent })).message_id,
+  edit: async (chatId, messageId, text) => {
+    try {
+      await bot.api.editMessageText(chatId, messageId, text, html);
+    } catch (error) {
+      // "message is not modified" is fine; anything else (deleted card) → send a new one.
+      if (!String(error).includes('message is not modified')) throw error;
+    }
+  },
+};
+
+const tracer = trace.getTracer('rodalies-radar.warnings');
+const watcher: Watcher = new Watcher({
+  repo,
+  timetable: () => timetables.timetable,
+  network: config.network,
+  sender,
+  quiet: QUIET,
+  log,
+  // One trace per warning, spanning detection → delivery: the product's latency metric.
+  onNotified: ({ pseudonym, type, detectedAt, sentAt, line }) => {
+    const span = tracer.startSpan('warning', { startTime: detectedAt });
+    span.setAttributes({
+      'langfuse.trace.name': `warning.${type}`,
+      'langfuse.user.id': pseudonym,
+      'langfuse.trace.tags': ['warning', type, line],
+      'langfuse.trace.metadata.line': line,
+      'warning.latency_ms': sentAt.getTime() - detectedAt.getTime(),
+    });
+    span.end(sentAt);
+  },
+});
+
+// feedView() reads it; it is only called once polling and the bot have started.
+const poller: Poller = new Poller(db, {
+  network: config.network,
+  networkStops: new Set(timetables.timetable.stations.keys()),
+  onPoll: async ({ detectedAt, events, feedAgeSec, fetchMs }) => {
+    if (events.length) log('poll', { events: events.length, feedAgeSec, fetchMs });
+    const r = await watcher.tick(feedView(detectedAt), detectedAt, detectedAt);
+    if (r.cards || r.notifications) log('watch', r);
+  },
+  onUnavailable: async (error, since) => {
+    log('feed unavailable', { since: formatMadridTime(since.getTime()), error: error.message });
+    await watcher.tick(feedView(), new Date());
+  },
+});
+await poller.restore();
+poller.start();
+
+await bot.api.setMyCommands(BOT_COMMANDS);
+void bot.start({
+  drop_pending_updates: false,
+  onStart: (me) => log('bot started', { username: me.username }),
+});
+
+// ── HTTP: /health and the dashboard API ────────────────────────────────────────────────────
+const http = await createHttp({
+  repo,
+  health: () => {
+    const f = feedView();
+    return {
+      ok: !f.downSince,
+      feed: {
+        lastOkAt: poller.lastOkAt,
+        downSince: f.downSince,
+        feedTimestamp: poller.current?.feedTimestamp ?? null,
+      },
+      timetable: {
+        fetchedAt: timetables.fetchedAt,
+        until: timetables.timetable.lastServiceDate,
+        lastError: timetables.lastError,
+      },
+      tracing: tracing.enabled,
+      quiet: QUIET,
+    };
+  },
+});
+const port = Number(process.env.PORT ?? 3000);
+await http.listen({ port, host: '0.0.0.0' });
+log('http listening', { port });
+
+async function shutdown(signal: string) {
+  log('shutting down', { signal });
+  poller.stop();
+  timetables.stop();
+  await bot.stop();
+  await http.close();
+  await tracing.shutdown();
+  await close();
+  process.exit(0);
+}
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));

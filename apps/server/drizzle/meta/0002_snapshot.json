@@ -368,12 +368,8 @@
           "name": "notifications_user_id_users_id_fk",
           "tableFrom": "notifications",
           "tableTo": "users",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -381,12 +377,8 @@
           "name": "notifications_trip_id_trips_id_fk",
           "tableFrom": "notifications",
           "tableTo": "trips",
-          "columnsFrom": [
-            "trip_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["trip_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -590,12 +582,8 @@
           "name": "trips_user_id_users_id_fk",
           "tableFrom": "trips",
           "tableTo": "users",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -678,16 +666,12 @@
         "users_telegram_id_unique": {
           "name": "users_telegram_id_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "telegram_id"
-          ]
+          "columns": ["telegram_id"]
         },
         "users_pseudonym_unique": {
           "name": "users_pseudonym_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "pseudonym"
-          ]
+          "columns": ["pseudonym"]
         }
       },
       "policies": {},
@@ -742,12 +726,8 @@
           "name": "watches_trip_id_trips_id_fk",
           "tableFrom": "watches",
           "tableTo": "trips",
-          "columnsFrom": [
-            "trip_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["trip_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -755,10 +735,7 @@
       "compositePrimaryKeys": {
         "watches_trip_id_service_date_pk": {
           "name": "watches_trip_id_service_date_pk",
-          "columns": [
-            "trip_id",
-            "service_date"
-          ]
+          "columns": ["trip_id", "service_date"]
         }
       },
       "uniqueConstraints": {},

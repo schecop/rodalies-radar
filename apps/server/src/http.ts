@@ -1,0 +1,101 @@
+/**
+ * HTTP API: /health (feed freshness, timetable date) and /api/stats for the dashboard. All
+ * figures are aggregates over pseudonymous rows: no Telegram ids, no message text.
+ */
+import Fastify, { type FastifyInstance } from 'fastify';
+import { sql } from 'drizzle-orm';
+import type { Repo } from './repo.ts';
+
+export interface HttpDeps {
+  repo: Repo;
+  health: () => { ok: boolean } & Record<string, unknown>;
+}
+
+export async function createHttp(deps: HttpDeps): Promise<FastifyInstance> {
+  const app = Fastify({ logger: false });
+
+  app.get('/health', async (_req, reply) => {
+    const h = deps.health();
+    return reply.code(h.ok ? 200 : 503).send(h);
+  });
+
+  app.get<{ Querystring: { days?: string } }>('/api/stats', async (req) => {
+    const days = Math.min(90, Math.max(1, Number(req.query.days ?? 7) || 7));
+    return stats(deps.repo, days);
+  });
+
+  return app;
+}
+
+type Row = Record<string, unknown>;
+
+export async function stats(repo: Repo, days: number) {
+  const db = repo.db;
+  const since = sql`now() - make_interval(days => ${days})`;
+  const rows = async (q: ReturnType<typeof sql>) => {
+    const r = (await db.execute(q)) as unknown as Row[] | { rows: Row[] };
+    return Array.isArray(r) ? r : r.rows;
+  };
+
+  const [users] = await rows(sql`
+    select (select count(*)::int from users where pseudonym not like 'test\_%') as users,
+           (select count(distinct user_id)::int from trips) as with_trip,
+           (select count(*)::int from users where last_seen_at > ${since}) as active`);
+
+  const [agent] = await rows(sql`
+    select count(*)::int as turns,
+           coalesce(sum(cost_usd), 0)::float8 as cost_usd,
+           percentile_cont(0.5) within group (order by latency_ms)::int as p50_ms,
+           percentile_cont(0.95) within group (order by latency_ms)::int as p95_ms,
+           count(*) filter (where outcome <> 'ok')::int as failed
+    from agent_turns where at > ${since} and outcome not like 'capped%' and pseudonym not like 'test\_%'`);
+
+  const outcomes = await rows(sql`
+    select outcome, count(*)::int as n from agent_turns where at > ${since} and pseudonym not like 'test\_%'
+    group by outcome order by n desc`);
+
+  const tools = await rows(sql`
+    select t as tool, count(*)::int as n from agent_turns, jsonb_array_elements_text(tools) t
+    where at > ${since} and pseudonym not like 'test\_%' group by t order by n desc`);
+
+  const intents = await rows(sql`
+    select intent, count(*)::int as n from questions where at > ${since} and pseudonym not like 'test\_%'
+    group by intent order by n desc`);
+
+  const perDay = await rows(sql`
+    select to_char(date_trunc('day', at at time zone 'Europe/Madrid'), 'YYYY-MM-DD') as day,
+           count(*)::int as turns, coalesce(sum(cost_usd), 0)::float8 as cost_usd
+    from agent_turns where at > ${since} and pseudonym not like 'test\_%' group by 1 order by 1`);
+
+  const [warnings] = await rows(sql`
+    select count(*)::int as sent,
+           percentile_cont(0.5) within group (order by extract(epoch from sent_at - detected_at) * 1000)::int as p50_ms,
+           percentile_cont(0.95) within group (order by extract(epoch from sent_at - detected_at) * 1000)::int as p95_ms,
+           percentile_cont(0.5) within group (order by extract(epoch from detected_at) - feed_timestamp)::int as feed_lag_p50_s
+    from notifications where sent_at > ${since}`);
+
+  const warningTypes = await rows(sql`
+    select type, count(*)::int as n from notifications where sent_at > ${since}
+    group by type order by n desc`);
+
+  const [feed] = await rows(sql`
+    select count(*)::int as polls,
+           count(*) filter (where ok)::int as ok,
+           percentile_cont(0.5) within group (order by fetch_ms)::int as fetch_p50_ms,
+           percentile_cont(0.5) within group (order by feed_age_sec)::int as feed_age_p50_s,
+           max(at) filter (where ok) as last_ok_at
+    from feed_polls where at > ${since}`);
+
+  const failures = await rows(sql`
+    select at, outcome, tools, latency_ms, trace_id, left(error, 200) as error
+    from agent_turns where at > ${since} and outcome not in ('ok', 'capped_user') and pseudonym not like 'test\_%'
+    order by at desc limit 20`);
+
+  return {
+    days,
+    users,
+    agent: { ...agent, outcomes, tools, intents, perDay, failures },
+    warnings: { ...warnings, types: warningTypes },
+    feed,
+  };
+}

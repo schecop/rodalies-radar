@@ -13,7 +13,10 @@
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
     "poll": "pnpm --filter @rodalies-radar/server poll",
-    "trains": "pnpm --filter @rodalies-radar/server trains"
+    "trains": "pnpm --filter @rodalies-radar/server trains",
+    "start": "pnpm --filter @rodalies-radar/server start",
+    "ask": "pnpm --filter @rodalies-radar/server ask",
+    "eval": "pnpm --filter @rodalies-radar/server eval"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

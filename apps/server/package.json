@@ -6,11 +6,18 @@
     "typecheck": "tsc -p tsconfig.json",
     "poll": "tsx src/poll.ts",
     "trains": "tsx src/trains.ts",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "start": "tsx src/main.ts",
+    "ask": "tsx src/ask.ts",
+    "eval": "tsx src/eval.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",
     "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/context-async-hooks": "3.1.2",
+    "@opentelemetry/exporter-trace-otlp-proto": "^0.302.0",
+    "@opentelemetry/resources": "3.1.2",
+    "@opentelemetry/sdk-trace": "3.1.2",
     "@rodalies-radar/core": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.8",
