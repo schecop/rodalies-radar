@@ -90,6 +90,12 @@ export function lineNamedOnlyAsAlternative(text: string, line: string): boolean 
   return asAlternative && !textNamesLine(text.replace(ALTERNATIVE_LINE, ' '), line);
 }
 
+/** The lines a notice offers as the way round ("mediante la línea R4" → ["R4"]). */
+export function alternativeLines(text: string): string[] {
+  const lines = [...text.matchAll(ALTERNATIVE_LINE)].map((m) => m[1]!.toUpperCase());
+  return [...new Set(lines)].filter((l) => lineNamedOnlyAsAlternative(text, l));
+}
+
 /**
  * An alert affects a trip when it touches one of the trip's lines *and* its section: stations
  * named in the text (or tagged) overlap the section, or no station is named at all.
@@ -103,10 +109,13 @@ export function alertAffectsTrip(
 ): boolean {
   // "El trayecto … se realiza mediante los servicios de la línea R4" (5 Dec 2026): for R4 riders
   // that is the way round someone else's works, not a problem on their line, even though the
-  // stations named lie on their section and Renfe tags the alert to R4.
-  const named0 = scope.lines.filter((l) => textNamesLine(alert.text, l));
-  if (named0.length > 0 && named0.every((l) => lineNamedOnlyAsAlternative(alert.text, l))) {
-    return false;
+  // stations named lie on their section and Renfe tags the alert to R4 (F20). Only the R4 is
+  // left out: an R4/R7 watch still gets it for its R7 (F21).
+  const substitutes = scope.lines.filter((l) => lineNamedOnlyAsAlternative(alert.text, l));
+  if (substitutes.length > 0) {
+    const rest = scope.lines.filter((l) => !substitutes.includes(l));
+    if (rest.length === 0) return false;
+    scope = { ...scope, lines: rest };
   }
   const named = stationsMentioned(alert.text, stations, network);
   alert.stopIds.forEach((id) => named.add(id));

@@ -32,4 +32,36 @@ describe('cards', () => {
     expect(html).toMatch(/🟡 Retrasos leves \(hasta \+8 min\)/);
     expect(html).not.toMatch(/en hora/);
   });
+
+  it('F21: an R7 card points at the R4 when Renfe sends R7 riders to it', () => {
+    const notice = {
+      id: 'm',
+      version: 'v',
+      text: MONTCADA,
+      lines: ['R3', 'R4', 'R7'],
+      routeIds: [],
+      stopIds: [],
+      taggedAllLines: true,
+      start: null,
+      end: null,
+    };
+    const card = (lines: string[]) =>
+      renderLineCard({
+        lines,
+        sectionLines: ['R4', 'R7'],
+        aName: 'Barcelona Fabra i Puig',
+        bName: 'Cerdanyola del Vallès',
+        window: { start: 17 * 60, end: 22 * 60 },
+        liveIncidents: [],
+        plannedNotices: [notice],
+        health: null,
+        there: [],
+        back: [],
+        feed: { timestamp: null, fetchedAt: new Date() },
+        now: new Date(),
+      });
+    expect(card(['R7'])).toContain('↪️ La <b>R4</b> sí pasa por tu tramo');
+    // Following both: nothing to point at.
+    expect(card(['R4', 'R7'])).not.toMatch(/↪️/);
+  });
 });

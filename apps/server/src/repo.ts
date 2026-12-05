@@ -23,6 +23,10 @@ export interface TripDraft {
   toQuery?: string;
   /** Watch the section at any time (a line watch), not one train. */
   mode?: 'line' | 'train';
+  /** Line watch: the lines to follow when several serve the section ("la R7" of R4/R7). */
+  lines?: string[];
+  /** A line named in the message ("la R7"): offered first, but the others on the section are asked too. */
+  namedLines?: string[];
   /** Line watch windows; null = all day. */
   windows?: { start: number; end: number }[] | null;
   minutes?: number;
@@ -62,6 +66,8 @@ export type Dialog =
     } & TripDraft)
   /** Train or line watch? Asked when the user did not say. */
   | ({ kind: 'trip'; step: 'mode'; fromId: string; toId: string } & TripDraft)
+  /** Line watch: several lines serve the section; which ones? */
+  | ({ kind: 'trip'; step: 'lines'; fromId: string; toId: string } & TripDraft)
   /** Line watch: when do they travel? */
   | ({ kind: 'trip'; step: 'window'; fromId: string; toId: string } & TripDraft)
   /** Line watch: which days? */
@@ -98,6 +104,8 @@ export type PendingAction =
       toId: string;
       windows: { start: number; end: number }[] | null;
       weekdays: number;
+      /** The lines followed; missing = every line serving the section. */
+      lines?: string[];
     }
   | { op: 'setWindows'; tripId: string; windows: { start: number; end: number }[] | null }
   | { op: 'setDays'; tripId: string; weekdays: number }

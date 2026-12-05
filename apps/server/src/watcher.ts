@@ -348,8 +348,12 @@ export class Watcher {
     const tt = this.deps.timetable();
     const a = watch.fromStationId;
     const b = watch.toStationId;
-    const scope = this.lineScopeOf(a, b);
-    if (scope.lines.length === 0) return { card: false, notifications: 0 };
+    const sectionScope = this.lineScopeOf(a, b);
+    if (sectionScope.lines.length === 0) return { card: false, notifications: 0 };
+    // The lines the user follows ("R7" of R4/R7); older watches stored every line on the section.
+    const chosen = watch.line.split('/').filter((l) => sectionScope.lines.includes(l));
+    const scope = { ...sectionScope, lines: chosen.length ? chosen : sectionScope.lines };
+    const followed = (d: { trip: { line: string } }) => scope.lines.includes(d.trip.line);
 
     const downSince = feed.downSince?.getTime() ?? null;
     const snapshot = downSince === null ? feed.snapshot : null;
@@ -365,9 +369,11 @@ export class Watcher {
       )
         .filter((d) => d.expectedDeparture >= now.getTime() - 60_000 && d.departsAt <= hour)
         .sort((x, y) => x.expectedDeparture - y.expectedDeparture);
+    // Every train on the section is listed (the R4 is the way round when the R7 stops), but only
+    // the followed lines count for "how is it going".
     const there = around(a, b);
     const back = around(b, a);
-    const health = snapshot ? sectionHealth([...there, ...back]) : null;
+    const health = snapshot ? sectionHealth([...there, ...back].filter(followed)) : null;
 
     const stations = [...tt.stations.values()];
     const nowSec = now.getTime() / 1000;
@@ -394,6 +400,7 @@ export class Watcher {
 
     const section = {
       lines: scope.lines,
+      sectionLines: sectionScope.lines,
       aName: tt.stations.get(a)?.name ?? a,
       bName: tt.stations.get(b)?.name ?? b,
     };

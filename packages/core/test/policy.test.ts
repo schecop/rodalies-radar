@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   alertAffectsTrip,
   classifyAlert,
+  alternativeLines,
   lineNamedOnlyAsAlternative,
   decideNotifications,
   EMPTY_WATCH_STATE,
@@ -110,6 +111,16 @@ describe('a line named as the alternative (F20)', () => {
     expect(alertAffectsTrip(alert({ ...some, text: MONTCADA }), r4Commuter, stations)).toBe(false);
     // Still relevant to the R7 riders whose trains are gone.
     expect(alertAffectsTrip(alert({ ...some, text: MONTCADA }), r7Commuter, stations)).toBe(true);
+  });
+
+  it('F21: a watch on R4 and R7 keeps the alert for its R7; the R4 is named as the way round', () => {
+    // Renfe's real tagging: every line (taggedAllLines).
+    const all = { lines: ['R1', 'R2', 'R3', 'R4', 'R7'], taggedAllLines: true };
+    const both: TripScope = { lines: ['R4', 'R7'], section: new Set(['5', '4', '6']) };
+    expect(alertAffectsTrip(alert({ ...all, text: MONTCADA }), both, stations)).toBe(true);
+    expect(alertAffectsTrip(alert({ ...all, text: MONTCADA }), r7Commuter, stations)).toBe(true);
+    expect(alertAffectsTrip(alert({ ...all, text: MONTCADA }), r4Commuter, stations)).toBe(false);
+    expect(alternativeLines(MONTCADA)).toEqual(['R4']);
   });
 
   it('an alert about the R4 that also names it as the way round still counts', () => {

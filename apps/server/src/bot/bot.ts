@@ -3,6 +3,9 @@
  * text goes to the agent (`deps.ask`). No LLM on the warning path: that lives in the watcher.
  */
 import {
+  alertAffectsTrip,
+  classifyAlert,
+  lineMentioned,
   DAY_INITIALS,
   findStations,
   formatWindows,
@@ -38,12 +41,16 @@ import type { Dialog, PendingAction, PickedTrain, Repo, Trip, TripDraft, User } 
 
 type TimeDialog = Extract<Dialog, { step: 'time' }>;
 import * as t from './texts.ts';
+import { alternativeNote, clip } from './cards.ts';
+import type { FeedView } from '../watcher.ts';
 
 export interface BotDeps {
   token: string;
   repo: Repo;
   network: Network;
   timetable: () => Timetable;
+  /** Renfe's live state, to say what is going on now on a section being saved. */
+  feed?: () => FeedView;
   /** Send everything without sound (night testing). */
   quiet?: boolean;
   /** Answers free text (the agent). Missing → a polite "not available". */
@@ -102,6 +109,8 @@ export function createBot(deps: BotDeps): Bot {
     const out: TripDraft = {};
     if (d.toQuery !== undefined) out.toQuery = d.toQuery;
     if (d.mode !== undefined) out.mode = d.mode;
+    if (d.lines !== undefined) out.lines = d.lines;
+    if (d.namedLines !== undefined) out.namedLines = d.namedLines;
     if (d.windows !== undefined) out.windows = d.windows;
     if (d.minutes !== undefined) out.minutes = d.minutes;
     if (d.weekdays !== undefined) out.weekdays = d.weekdays;
@@ -231,6 +240,13 @@ export function createBot(deps: BotDeps): Bot {
   ) {
     const rest = { ...draftOf(draft), mode: 'line' as const };
     delete rest.minutes;
+    // Several lines on the section (R4 and R7 from Fabra i Puig to Cerdanyola): always ask, even
+    // when they named one, because the other serves them just as well. "Both" comes first.
+    const all = lineScope(deps.timetable(), fromId, toId).lines;
+    const chosen = (draft.lines ?? []).filter((l) => all.includes(l));
+    if (chosen.length) rest.lines = chosen;
+    else if (all.length > 1) return askLines(ctx, user, fromId, toId, rest, all);
+    else rest.lines = all;
     if (draft.windows !== undefined) {
       return afterWindows(ctx, user, fromId, toId, draft.windows, rest);
     }
@@ -241,6 +257,48 @@ export function createBot(deps: BotDeps): Bot {
       reply_markup: kb,
     });
   }
+
+  async function askLines(
+    ctx: Context,
+    user: User,
+    fromId: string,
+    toId: string,
+    draft: TripDraft,
+    all: string[],
+    note = '',
+  ) {
+    const rest = { ...draftOf(draft) };
+    delete rest.lines;
+    await deps.repo.setDialog(user.id, { kind: 'trip', step: 'lines', fromId, toId, ...rest });
+    const named = (draft.namedLines ?? []).filter((l) => all.includes(l));
+    const ordered = [...named, ...all.filter((l) => !named.includes(l))];
+    const kb = new InlineKeyboard()
+      .text(`✅ ${all.length > 2 ? 'Todas' : 'Las dos'} (${t.joinLines(all)})`, 'ln:all')
+      .row();
+    for (const l of ordered) kb.text(`Solo la ${l}`, `ln:${l}`);
+    await ctx.reply(note + t.askLines(stationName(fromId), stationName(toId), all, named), {
+      ...html,
+      reply_markup: kb,
+    });
+  }
+
+  /** "la R7", "las dos", "cualquiera": the lines to follow, or null. */
+  function linesOf(text: string, all: string[]): string[] | null {
+    const norm = normalizeText(text);
+    const named = [...norm.matchAll(/\br\s?(\d{1,2})\s*(n|s|nord|norte|sud|sur)?\b/g)]
+      .map((m) => lineMentioned(m[0]))
+      .filter((l): l is string => !!l && all.includes(l));
+    if (named.length) return [...new Set(named)];
+    // "todos" is left out: "todos los días" answers another question.
+    return ANY_LINE.test(norm) ? all : null;
+  }
+
+  /** The answer without its line words: "las dos" must not read as 2:00 (F22). */
+  const withoutLines = (text: string) =>
+    normalizeText(text)
+      .replace(/\br\s?\d{1,2}\s*(?:n|s|nord|norte|sud|sur)?\b/g, ' ')
+      .replace(ANY_LINE, ' ')
+      .replace(/\b(?:solo|nomes|only|la|las|les)\b/g, ' ');
 
   async function afterWindows(
     ctx: Context,
@@ -254,7 +312,9 @@ export function createBot(deps: BotDeps): Bot {
     if (draft.replaceTripId) {
       return propose(ctx, user, { op: 'setWindows', tripId: draft.replaceTripId, windows });
     }
-    if (draft.weekdays) return saveLine(ctx, user, fromId, toId, windows, draft.weekdays);
+    if (draft.weekdays) {
+      return saveLine(ctx, user, fromId, toId, windows, draft.weekdays, draft.lines);
+    }
     await deps.repo.setDialog(user.id, {
       kind: 'trip',
       step: 'lineDays',
@@ -275,16 +335,54 @@ export function createBot(deps: BotDeps): Bot {
     toId: string,
     windows: TimeWindow[] | null,
     weekdays: number,
+    lines?: string[],
   ) {
-    return propose(ctx, user, { op: 'saveLine', fromId, toId, windows, weekdays });
+    return propose(ctx, user, {
+      op: 'saveLine',
+      fromId,
+      toId,
+      windows,
+      weekdays,
+      ...(lines?.length ? { lines } : {}),
+    });
   }
+
+  /**
+   * What Renfe says now about the section, for the confirmation: an R7 rider saving the R7 learns
+   * that it is closed for works and that the R4 runs (5 Dec 2026). Empty when nothing applies.
+   */
+  function sectionNow(fromId: string, toId: string, lines: string[]): string {
+    const feed = deps.feed?.();
+    if (!feed) return '';
+    if (!feed.snapshot || feed.downSince) {
+      return t.nowOnSection(['Ahora no recibo datos en tiempo real de Renfe.']);
+    }
+    const section = lineScope(deps.timetable(), fromId, toId);
+    const stations = [...deps.timetable().stations.values()];
+    const nowSec = now().getTime() / 1000;
+    const items = [...feed.snapshot.alerts.values()]
+      .filter((al) => alertAffectsTrip(al, { ...section, lines }, stations, deps.network))
+      .slice(0, 3)
+      .map(
+        (al) =>
+          `${classifyAlert(al, nowSec) === 'live' ? '⚠️' : '🚧'} ${t.esc(clip(al.text, 320))}${alternativeNote(al.text, { lines, sectionLines: section.lines, aName: '', bName: '' })}`,
+      );
+    return items.length ? t.nowOnSection(items) : '';
+  }
+
+  /** The lines a watch follows: the ones chosen, else every line on the section. */
+  const watchedLines = (fromId: string, toId: string, chosen?: string[]) => {
+    const all = lineScope(deps.timetable(), fromId, toId).lines;
+    const kept = (chosen ?? []).filter((l) => all.includes(l));
+    return kept.length ? kept : all;
+  };
 
   async function doSaveLine(
     ctx: Context,
     user: User,
-    { fromId, toId, windows, weekdays }: Extract<PendingAction, { op: 'saveLine' }>,
+    { fromId, toId, windows, weekdays, lines: chosen }: Extract<PendingAction, { op: 'saveLine' }>,
   ) {
-    const lines = lineScope(deps.timetable(), fromId, toId).lines.join('/');
+    const lines = watchedLines(fromId, toId, chosen).join('/');
     const trip = await deps.repo.addTrip(user.id, {
       kind: 'line',
       fromStationId: fromId,
@@ -581,14 +679,17 @@ export function createBot(deps: BotDeps): Bot {
           replacing,
         );
       }
-      case 'saveLine':
+      case 'saveLine': {
+        const lines = watchedLines(a.fromId, a.toId, a.lines);
         return t.confirmSaveLine(
-          lineScope(deps.timetable(), a.fromId, a.toId).lines.join('/'),
+          lines.join('/'),
           stationName(a.fromId),
           stationName(a.toId),
           formatWindows(a.windows),
           a.weekdays,
+          sectionNow(a.fromId, a.toId, lines),
         );
+      }
       case 'setWindows': {
         const trip = await tripLabel(a.tripId);
         return trip && t.confirmSetWindows(trip, formatWindows(a.windows));
@@ -666,6 +767,9 @@ export function createBot(deps: BotDeps): Bot {
         `cfx:time:${d.id}`,
       );
     if (a.op === 'saveLine' || a.items.length === 1) kb.text('📅 Días', `cfx:days:${d.id}`);
+    if (a.op === 'saveLine' && lineScope(deps.timetable(), a.fromId, a.toId).lines.length > 1) {
+      kb.text('🚆 Líneas', `cfx:lines:${d.id}`);
+    }
     kb.row().text('✖️ Cancelar', `cf:no:${d.id}`);
     await ctx.reply(t.whatToFix, { ...html, reply_markup: kb });
   }
@@ -691,6 +795,11 @@ export function createBot(deps: BotDeps): Bot {
     const weekdays = a.op === 'saveLine' ? a.weekdays : single?.weekdays;
     const replace =
       a.op === 'saveTrains' && a.replaceTripId ? { replaceTripId: a.replaceTripId } : {};
+    if (what === 'lines' && a.op === 'saveLine') {
+      const all = lineScope(deps.timetable(), a.fromId, a.toId).lines;
+      const base: TripDraft = { mode: 'line', windows: a.windows, weekdays: a.weekdays };
+      return askLines(ctx, user, a.fromId, a.toId, base, all);
+    }
     if (what === 'st') {
       const base: TripDraft =
         a.op === 'saveLine'
@@ -772,19 +881,23 @@ export function createBot(deps: BotDeps): Bot {
     if (!asks && a.op !== 'deleteTrip') {
       // A correction typed straight away: apply it and ask again.
       const days = parseWeekdays(text);
-      if (a.op === 'saveLine' || a.op === 'setWindows') {
+      if (a.op === 'saveLine') {
+        // "solo la R7", "la R7 de 8 a 10", "de lunes a jueves": every part they changed at once.
+        const all = lineScope(deps.timetable(), a.fromId, a.toId).lines;
+        const lines = all.length > 1 ? linesOf(text, all) : null;
         const w = windowsOf(text);
-        if (w && a.op === 'saveLine') {
+        if (lines || w || days !== null) {
           return propose(ctx, user, {
             ...a,
-            windows: w.windows,
-            weekdays: w.weekdays ?? a.weekdays,
+            ...(lines ? { lines } : {}),
+            ...(w ? { windows: w.windows } : {}),
+            weekdays: w?.weekdays ?? days ?? a.weekdays,
           });
         }
+      }
+      if (a.op === 'setWindows') {
+        const w = windowsOf(text);
         if (w) return propose(ctx, user, { ...a, windows: w.windows });
-        if (days !== null && a.op === 'saveLine') {
-          return propose(ctx, user, { ...a, weekdays: days });
-        }
       }
       if (a.op === 'setDays' && days !== null) return propose(ctx, user, { ...a, weekdays: days });
       if (a.op === 'saveTrains') {
@@ -879,6 +992,7 @@ export function createBot(deps: BotDeps): Bot {
     if (req.minutes !== null) draft.minutes = req.minutes;
     if (req.weekdays !== null) draft.weekdays = req.weekdays;
     if (req.windows !== null) draft.windows = req.windows === 'all' ? null : req.windows;
+    if (req.line) draft.namedLines = [req.line];
     // Hours without a train time ("por las mañanas") mean a line watch too.
     if (req.mode === 'line' || (req.windows !== null && req.minutes === null)) draft.mode = 'line';
     const route = resolveRoute(stations(), req.route, deps.network);
@@ -1079,6 +1193,12 @@ export function createBot(deps: BotDeps): Bot {
       };
       return afterTo(ctx, user, dialog.fromId, to, draft);
     }
+    if (kind === 'ln' && a && dialog?.kind === 'trip' && dialog.step === 'lines') {
+      await ctx.editMessageReplyMarkup().catch(() => {});
+      const all = lineScope(deps.timetable(), dialog.fromId, dialog.toId).lines;
+      const lines = a === 'all' ? all : [a];
+      return afterLineMode(ctx, user, dialog.fromId, dialog.toId, { ...draftOf(dialog), lines });
+    }
     if (
       kind === 'win' &&
       a &&
@@ -1120,6 +1240,7 @@ export function createBot(deps: BotDeps): Bot {
           daysDialog.toId,
           daysDialog.windows,
           weekdays,
+          daysDialog.lines,
         );
       }
       return saveTrip(ctx, user, daysDialog, weekdays);
@@ -1197,6 +1318,7 @@ export function createBot(deps: BotDeps): Bot {
         if (req.minutes !== null) draft.minutes = req.minutes;
         if (req.weekdays !== null) draft.weekdays = req.weekdays;
         if (req.windows !== null) draft.windows = req.windows === 'all' ? null : req.windows;
+        if (req.line) draft.namedLines = [req.line];
         if (req.mode === 'line' || (req.windows !== null && req.minutes === null))
           draft.mode = 'line';
         await deps.repo.setDialog(user.id, { ...dialog, ...draft });
@@ -1312,6 +1434,29 @@ export function createBot(deps: BotDeps): Bot {
         miss(user, 'mode', 'no mode');
         return void (await ctx.reply(t.clarifyMode, html));
       }
+      if (dialog.step === 'lines') {
+        const all = lineScope(deps.timetable(), dialog.fromId, dialog.toId).lines;
+        const lines = /\?/.test(text) ? null : linesOf(text, all);
+        // Hours or days may come with the answer, or instead of it ("entre semana"): keep them.
+        const rest = withoutLines(text);
+        const w = /\?/.test(text) ? null : windowsOf(rest);
+        const days = parseWeekdays(rest);
+        const draft: TripDraft = { ...draftOf(dialog) };
+        if (w) {
+          draft.windows = w.windows;
+          if (w.weekdays !== null) draft.weekdays = w.weekdays;
+        } else if (days !== null) draft.weekdays = days;
+        if (lines) return afterLineMode(ctx, user, dialog.fromId, dialog.toId, { ...draft, lines });
+        if (w || days !== null) {
+          return askLines(ctx, user, dialog.fromId, dialog.toId, draft, all, t.noted);
+        }
+        if (looksLikeQuestion(text)) {
+          await deps.repo.setDialog(user.id, null);
+          return toAgent(ctx, user, text, t.leftDialog);
+        }
+        miss(user, 'lines', 'no line');
+        return void (await ctx.reply(t.clarifyLines(all), html));
+      }
       if (dialog.step === 'window') {
         const w = windowsOf(text);
         if (w) {
@@ -1329,7 +1474,15 @@ export function createBot(deps: BotDeps): Bot {
       if (dialog.step === 'lineDays') {
         const weekdays = parseWeekdays(text);
         if (weekdays !== null) {
-          return saveLine(ctx, user, dialog.fromId, dialog.toId, dialog.windows, weekdays);
+          return saveLine(
+            ctx,
+            user,
+            dialog.fromId,
+            dialog.toId,
+            dialog.windows,
+            weekdays,
+            dialog.lines,
+          );
         }
         if (mentionsDays(text) && !/\?/.test(text)) {
           miss(user, 'lineDays', 'no days');
@@ -1394,12 +1547,16 @@ const SAVE_INTENT =
 const YES =
   /^(?:(?:si|s|sip|vale|ok|okay|okey|oki|correcto|perfecto|exacto|eso es|eso|confirmo|confirmado|confirmar|guarda|guardalo|guardar|hazlo|adelante|dale|venga|claro|genial|bien|esta bien|todo bien|de acuerdo|yes|y|yep|yeah|sure|correct|right|d'acord|dacord|d acord|endavant|fet|molt be|perfecte)\s*)+(?:gracias|por favor|please|thanks|merci|grcs)?$/;
 
+/** "las dos", "cualquiera", "both": every line on the section. */
+const ANY_LINE =
+  /\b(?:ambas|ambos|las dos|los dos|les dues|els dos|todas|totes|cualquiera|qualsevol|both|any|either|all of them|me da igual|da igual)\b/;
+
 /** Asking to be kept informed, anywhere in the message (F17: "quiero darle seguimiento a…"). */
 const WATCH_INTENT =
   /\b(?:seguimiento|seguiment|seguir|sigue|segueix|vigila|vigilar|vigilame|vigilam|monitoriza|monitorizar|controla|controlar|avisame|avisarme|avisam|avisa ?me|notificame|alertame|follow|track|watch|keep an eye|keep me posted)\b/;
 
 export const BOT_COMMANDS = [
-  { command: 'viaje', description: 'Guardar un trayecto habitual' },
+  { command: 'viaje', description: 'Guardar tu tren o seguir una línea' },
   { command: 'mis_viajes', description: 'Ver o quitar tus trayectos' },
   { command: 'ayuda', description: 'Qué puedo hacer' },
   { command: 'borrar', description: 'Borrar todos tus datos' },

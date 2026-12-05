@@ -483,8 +483,11 @@ function withSectionStatus(t: SavedTripInfo, ctx: ToolContext) {
     ctx.now,
     ctx.feedDownSince,
   );
-  const health = sectionHealth(hour);
-  const scope = lineScope(ctx.timetable, a.station.id, b.station.id);
+  // Only the lines the user follows ("R7" of R4/R7); older watches list every line on the section.
+  const section = lineScope(ctx.timetable, a.station.id, b.station.id);
+  const chosen = t.line.split('/').filter((l) => section.lines.includes(l));
+  const scope = { ...section, lines: chosen.length ? chosen : section.lines };
+  const health = sectionHealth(hour.filter((d) => scope.lines.includes(d.trip.line)));
   const stations = [...ctx.timetable.stations.values()];
   return {
     ...t,

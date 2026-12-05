@@ -106,6 +106,7 @@ const bot = createBot({
   repo,
   network: config.network,
   timetable: () => timetables.timetable,
+  feed: () => feedView(),
   quiet: QUIET,
   ask: async (input) => {
     const a = await agent.ask(input);

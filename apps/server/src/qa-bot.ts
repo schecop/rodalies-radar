@@ -29,6 +29,19 @@ interface Profile {
   confirm?: 'manual';
 }
 
+// Renfe's live state in QA: one real notice (5 Dec 2026), tagged to every line as Renfe does.
+const MONTCADA_WORKS = {
+  id: 'montcada',
+  version: 'v1',
+  text: 'Sin servicio ferroviario por obras en el entorno de Montcada Bifurcació. El trayecto entre Fabra i Puig y Montcada Bifurcació se realiza mediante los servicios de la línea R4. Servicio alternativo por carretera entre Cerdanyola del Vallès y Cerdanyola Universitat.',
+  lines: ['R1', 'R11', 'R2', 'R2N', 'R2S', 'R3', 'R4', 'R7', 'R8', 'RG1'],
+  routeIds: [],
+  stopIds: [],
+  taggedAllLines: true,
+  start: null,
+  end: null,
+};
+
 // Wednesday 9 Dec 2026, 21:00 in Madrid.
 const NOW = new Date('2026-12-09T20:00:00Z');
 
@@ -42,6 +55,7 @@ export const PROFILES: Profile[] = [
       'Calafell',
       'Passeig de Gràcia',
       { tap: /distintas horas/ },
+      { tap: /Las dos/ },
       { tap: /Mañana y tarde/ },
       { tap: /Lunes a viernes/ },
     ],
@@ -62,7 +76,10 @@ export const PROFILES: Profile[] = [
   },
   {
     name: 'line-one-message',
-    steps: ['/viaje de Calafell a Passeig de Gràcia, sin hora fija, de 7 a 9 y de 18 a 20, L-V'],
+    steps: [
+      '/viaje de Calafell a Passeig de Gràcia, sin hora fija, de 7 a 9 y de 18 a 20, L-V',
+      'las dos',
+    ],
     expect: { trips: ['Calafell → Barcelona-Passeig de Gràcia LINE mask 31'] },
     never: [/agente/, /A qué horas/],
   },
@@ -73,6 +90,7 @@ export const PROFILES: Profile[] = [
       'Gavà',
       'Sants',
       'depende del día',
+      'la R2 Sud',
       'entre las 7 y las 10',
       'todos los días menos el domingo',
     ],
@@ -81,7 +99,11 @@ export const PROFILES: Profile[] = [
   },
   {
     name: 'line-free-text-follow',
-    steps: ['quiero seguir la R2 Sud entre Castelldefels y Sants por las mañanas', 'entre semana'],
+    steps: [
+      'quiero seguir la R2 Sud entre Castelldefels y Sants por las mañanas',
+      'entre semana',
+      'las dos',
+    ],
     expect: { trips: ['Castelldefels → Barcelona-Sants LINE mask 31'] },
     never: [/agente/],
   },
@@ -104,7 +126,10 @@ export const PROFILES: Profile[] = [
   },
   {
     name: 'line-english',
-    steps: ['/viaje Sitges to Passeig de Gràcia, any train, mornings and evenings, weekdays'],
+    steps: [
+      '/viaje Sitges to Passeig de Gràcia, any train, mornings and evenings, weekdays',
+      'either',
+    ],
     expect: { trips: ['Sitges → Barcelona-Passeig de Gràcia LINE mask 31'] },
     never: [/agente/],
   },
@@ -112,6 +137,7 @@ export const PROFILES: Profile[] = [
     name: 'line-edit-hours-after-save',
     steps: [
       '/viaje de Gavà a Sants a distintas horas por las mañanas L-V',
+      { tap: /Solo la R2S/ },
       'mejor de 8 a 11',
       'solo lunes y martes',
     ],
@@ -448,12 +474,84 @@ export const PROFILES: Profile[] = [
     ],
     expect: { trips: ['Gavà → Barcelona-Sants mask 10'] },
   },
+  // ── The examples in the /viaje prompt must work when copied as they are ───────────────────
+  {
+    name: 'prompt-example-line',
+    steps: ['/viaje', 'la R4 de Sants a Barberà, por las tardes', 'todos los días'],
+    expect: { trips: ['Barcelona-Sants → Barberà del Vallès LINE mask 127'] },
+    never: [/agente/, /No encuentro/],
+  },
+  {
+    name: 'prompt-example-train',
+    steps: ['/viaje', 'de Gavà a Sants a las 7:50, de lunes a jueves', 'el primero'],
+    expect: { trips: ['Gavà → Barcelona-Sants mask 15'] },
+    never: [/agente/, /No encuentro/],
+  },
+  {
+    name: 'prompt-example-line-only',
+    steps: [
+      '/viaje',
+      'la R2 Sud',
+      'de Castelldefels a Sants',
+      { tap: /Solo la R2S/ },
+      'todo el día',
+      'L-V',
+    ],
+    expect: { trips: ['Castelldefels → Barcelona-Sants LINE mask 31'] },
+    never: [/agente/, /No encuentro/],
+  },
+  // ── Several lines on one section (5 Dec 2026: Pablo wanted the R7 and got R4/R7) ─────────
+  {
+    name: 'line-named-r7-only',
+    steps: [
+      'quiero seguir la R7 de Fabra i Puig a Cerdanyola del Vallès',
+      { tap: /Solo la R7/ },
+      'de 6 a 10 y de 17 a 22',
+      'de viernes a domingo',
+    ],
+    expect: { trips: ['Barcelona Fabra i Puig → Cerdanyola del Vallès LINE R7 mask 112'] },
+    never: [/agente/],
+  },
+  {
+    // Named the R7, but the R4 serves the same stretch: offered, and "las dos" taken.
+    name: 'line-named-r7-takes-both',
+    steps: [
+      'quiero seguir la R7 de Fabra i Puig a Cerdanyola del Vallès, por las tardes, L-V',
+      'las dos',
+    ],
+    expect: { trips: ['Barcelona Fabra i Puig → Cerdanyola del Vallès LINE R4/R7 mask 31'] },
+    never: [/agente/],
+  },
+  {
+    name: 'line-asks-which-line',
+    steps: [
+      '/viaje de Fabra i Puig a Cerdanyola del Vallès, sin hora fija',
+      { tap: /Solo la R7/ },
+      { tap: /Tardes/ },
+      { tap: /Todos los días/ },
+    ],
+    expect: { trips: ['Barcelona Fabra i Puig → Cerdanyola del Vallès LINE R7 mask 127'] },
+    never: [/agente/],
+  },
+  {
+    name: 'line-fix-lines-at-confirm',
+    confirm: 'manual',
+    steps: [
+      '/viaje de Fabra i Puig a Cerdanyola del Vallès, sin hora fija, por las tardes, L-V',
+      'cualquiera',
+      'no, solo la R7',
+      'sí',
+    ],
+    expect: { trips: ['Barcelona Fabra i Puig → Cerdanyola del Vallès LINE R7 mask 31'] },
+    never: [/agente/, /No he entendido/],
+  },
   // ── Human in the loop: nothing is saved until the user says "sí" ────────────────────────────
   {
     name: 'confirm-typed-fix-days',
     confirm: 'manual',
     steps: [
       '/viaje de Gavà a Sants, sin hora fija, por las mañanas, L-V',
+      { tap: /Las dos/ },
       'no, solo de lunes a jueves',
       'sí',
     ],
@@ -463,7 +561,11 @@ export const PROFILES: Profile[] = [
   {
     name: 'confirm-cancel-saves-nothing',
     confirm: 'manual',
-    steps: ['/viaje de Gavà a Sants, sin hora fija, por las mañanas, L-V', { tap: /Cancelar/ }],
+    steps: [
+      '/viaje de Gavà a Sants, sin hora fija, por las mañanas, L-V',
+      { tap: /Las dos/ },
+      { tap: /Cancelar/ },
+    ],
     expect: { trips: [] },
   },
   {
@@ -471,6 +573,7 @@ export const PROFILES: Profile[] = [
     confirm: 'manual',
     steps: [
       '/viaje de Gavà a Sants, sin hora fija, por las mañanas, L-V',
+      { tap: /Las dos/ },
       { tap: /Corregir/ },
       { tap: /Horas/ },
       'de 7 a 9',
@@ -497,6 +600,7 @@ export const PROFILES: Profile[] = [
     confirm: 'manual',
     steps: [
       '/viaje de Gavà a Sants, sin hora fija, por las mañanas, L-V',
+      { tap: /Las dos/ },
       '¿hay retrasos ahora en la R2 Sud?',
       'sí',
     ],
@@ -507,6 +611,7 @@ export const PROFILES: Profile[] = [
     confirm: 'manual',
     steps: [
       '/viaje de Gavà a Sants, sin hora fija, por las mañanas, L-V',
+      { tap: /Las dos/ },
       'ok',
       '/mis_viajes',
       { tap: /Quitar/ },
@@ -572,6 +677,15 @@ async function run(profile: Profile, timetable: Awaited<ReturnType<typeof loadTi
     repo,
     network: config.network,
     timetable: () => timetable,
+    feed: () => ({
+      snapshot: {
+        feedTimestamp: NOW.getTime() / 1000,
+        alerts: new Map([[MONTCADA_WORKS.id, MONTCADA_WORKS]]),
+        trains: new Map(),
+      },
+      fetchedAt: NOW,
+      downSince: null,
+    }),
     botInfo: { id: 1, is_bot: true, first_name: 'QA', username: 'qa_bot' } as never,
     now: () => NOW,
     ask: async ({ text }) => `🤖 [agente] «${text}»`,
@@ -661,13 +775,17 @@ async function run(profile: Profile, timetable: Awaited<ReturnType<typeof loadTi
       saved.length === profile.expect.trips.length &&
       profile.expect.trips.every((w) => {
         const [route, mask] = w.split(' mask ');
-        const [from, to] = route!.split(' → ');
+        const [from, toLine] = route!.split(' → ');
+        const to = toLine!.replace(/ LINE.*$/, '');
         const re = (t: string) => (t.startsWith('/') ? new RegExp(t.slice(1, -1)) : null);
         return saved.some((x) => {
           const [sf, rest] = x.split(' → ');
           const fromOk = re(from!)?.test(sf!) ?? sf === from;
           const toOk = rest!.startsWith(`${to} `);
-          return fromOk && toOk && x.endsWith(` mask ${mask}`);
+          // "A → B LINE R7 mask 127": the followed lines must match too.
+          const lines = / LINE (\S+)$/.exec(route!)?.[1];
+          const linesOk = !lines || x.includes(` LINE ${lines} `);
+          return fromOk && toOk && linesOk && x.endsWith(` mask ${mask}`);
         });
       });
   }

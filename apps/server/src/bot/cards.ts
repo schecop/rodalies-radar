@@ -2,6 +2,7 @@
  * The live train card and the notification texts. Templates only (no LLM on the warning path).
  */
 import {
+  alternativeLines,
   formatMadridTime,
   isDisrupted,
   type LineNotification,
@@ -147,9 +148,25 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 // ── Line watches ────────────────────────────────────────────────────────────────────────────
 
 export interface LineSection {
+  /** The lines the user follows. */
   lines: string[];
+  /** Every line serving the section (R4 and R7), to point at the one still running. */
+  sectionLines?: string[];
   aName: string;
   bName: string;
+}
+
+/**
+ * A notice that sends riders to a line the user does not follow but that serves their section
+ * ("mediante los servicios de la línea R4" to an R7 rider): say they can take it.
+ */
+export function alternativeNote(text: string, s: LineSection): string {
+  const alt = alternativeLines(text).filter(
+    (l) => (s.sectionLines ?? []).includes(l) && !s.lines.includes(l),
+  );
+  if (alt.length === 0) return '';
+  const names = alt.map((l) => `la <b>${esc(l)}</b>`).join(' y ');
+  return `\n↪️ ${names.charAt(0).toUpperCase()}${names.slice(1)} sí ${alt.length > 1 ? 'pasan' : 'pasa'} por tu tramo: puedes cogerla.`;
 }
 
 const sectionLabel = (s: LineSection) =>
@@ -201,9 +218,13 @@ export function renderLineCard(c: LineCardInput): string {
   lines.push(`〰️ <b>${sectionLabel(c)}</b> · ${w}`);
   lines.push(healthText(c.health, 'downSince' in c.feed ? c.feed.downSince : null));
   for (const a of c.liveIncidents)
-    lines.push(`⚠️ <b>Incidencia en tu tramo:</b> ${esc(clip(a.text, 280))}`);
+    lines.push(
+      `⚠️ <b>Incidencia en tu tramo:</b> ${esc(clip(a.text, 280))}${alternativeNote(a.text, c)}`,
+    );
   if (c.health && c.liveIncidents.length === 0) lines.push('Sin incidencias en tu tramo ahora.');
-  for (const a of c.plannedNotices) lines.push(`🚧 ${esc(clip(a.text, 320))}`);
+  for (const a of c.plannedNotices) {
+    lines.push(`🚧 ${esc(clip(a.text, 320))}${alternativeNote(a.text, c)}`);
+  }
   lines.push(departuresLine(c.bName, c.there));
   lines.push(departuresLine(c.aName, c.back));
   const updated = formatMadridTime(c.now.getTime());
@@ -232,7 +253,7 @@ export function renderLineNotification(i: LineNotificationInput): string {
   const where = `(${sectionLabel(i)})`;
   switch (i.n.type) {
     case 'incident':
-      return `⚠️ <b>Incidencia en tu tramo</b> ${where}: ${esc(clip(i.n.alert.text, 500))}`;
+      return `⚠️ <b>Incidencia en tu tramo</b> ${where}: ${esc(clip(i.n.alert.text, 500))}${alternativeNote(i.n.alert.text, i)}`;
     case 'incident_resolved':
       return `✅ Ya no aparece la incidencia en tu tramo ${where}: «${esc(clip(i.n.text, 120))}»`;
     case 'disrupted':

@@ -31,8 +31,11 @@ O escríbeme sin comando: «próximos trenes de Castelldefels a Sants», «¿có
 
 ${UNOFFICIAL}`;
 
-export const ASK_FROM =
-  '🚉 ¿Desde qué estación sales? (por ejemplo: «Castelldefels»)\n\nTambién puedes darme el trayecto entero: «de Gavà a Sants a las 7:50, de lunes a jueves», o «de Gavà a Sants, sin hora fija, mañanas y tardes».';
+export const ASK_FROM = `🚉 ¿Desde qué estación sales? (por ejemplo: «Castelldefels»)
+
+O dímelo todo de una vez:
+🚆 <b>Tu tren de siempre</b>: «de Gavà a Sants a las 7:50, de lunes a jueves»
+〰️ <b>Una línea, a cualquier hora</b>: «la R4 de Sants a Barberà, por las tardes», o solo «la R2 Sud»`;
 export const askMode = (from: string, to: string) =>
   `<b>${esc(from)} ↔ ${esc(to)}</b>. ¿Cómo lo coges?
 
@@ -47,6 +50,23 @@ export const badWindow =
   'No he entendido las horas. Escríbelas así: «de 7 a 9», «de 7 a 9 y de 17 a 20», «por las tardes» o «todo el día». (/cancelar para dejarlo)';
 export const askLineDays =
   '📅 ¿Qué días? Toca los días y «Guardar», o escríbelo: «de lunes a viernes», «todos menos el domingo».';
+/** ["R4", "R7"] → "R4 y R7" */
+export const joinLines = (lines: string[]) =>
+  lines.length > 1 ? `${lines.slice(0, -1).join(', ')} y ${lines.at(-1)}` : (lines[0] ?? '');
+export const askLines = (from: string, to: string, lines: string[], named: string[] = []) => {
+  const la = (ls: string[]) => esc(joinLines(ls.map((l) => `la ${l}`)));
+  const others = lines.filter((l) => !named.includes(l));
+  const both = lines.length > 2 ? 'todas' : 'las dos';
+  const head = named.length
+    ? `Entre <b>${esc(from)} y ${esc(to)}</b> también pasa${others.length > 1 ? 'n' : ''} ${la(others)}, que te sirve${others.length > 1 ? 'n' : ''} igual.`
+    : `Entre <b>${esc(from)} y ${esc(to)}</b> pasan ${la(lines)}, y te sirven igual.`;
+  return `${head} ¿Vigilo ${both}? Así te aviso de lo que afecte a cualquier tren que puedas coger. Si solo coges una, dime cuál.`;
+};
+export const noted = 'Apuntado. ';
+export const clarifyLines = (lines: string[]) =>
+  `Toca una opción o escríbelo: «las dos» o «solo la ${esc(lines[0] ?? '')}». (/cancelar para dejarlo)`;
+export const nowOnSection = (items: string[]) =>
+  `\n\n⚠️ <b>Ahora mismo en este tramo:</b>\n${items.join('\n')}`;
 export const askSectionForLine = (line: string) =>
   `¿Entre qué estaciones coges la ${esc(line)}? Por ejemplo: «de Gavà a Sants». Vigilo tu tramo, no la línea entera, para no avisarte de lo que no te afecta.`;
 export const lineSaved = (
@@ -153,11 +173,13 @@ export const confirmSaveLine = (
   to: string,
   windows: string,
   weekdays: number,
+  /** What Renfe says now about the section (nowOnSection), or ''. */
+  now = '',
 ) =>
   `📝 Voy a vigilar:
 〰️ la <b>${esc(lines)}</b> entre <b>${esc(from)} y ${esc(to)}</b> (en los dos sentidos)
 🕐 <b>${windows}</b>
-📅 <b>${formatWeekdays(weekdays)}</b>
+📅 <b>${formatWeekdays(weekdays)}</b>${now}
 
 ¿Está bien? Toca «Sí», o dime qué cambio («de 8 a 10», «solo de lunes a jueves»).`;
 export const confirmSetWindows = (trip: string, windows: string) =>
