@@ -1,0 +1,131 @@
+/**
+ * Data access for the bot. Keeps personal data minimal: a Telegram id to reply to, trips, and a
+ * random pseudonym for traces. `deleteUser` removes everything (cascades to trips, watches and
+ * notifications).
+ */
+import { and, eq, sql } from 'drizzle-orm';
+import { schema, type Db } from './db/index.ts';
+
+export type User = typeof schema.users.$inferSelect;
+export type Trip = typeof schema.trips.$inferSelect;
+export type NewTrip = Omit<typeof schema.trips.$inferInsert, 'id' | 'userId' | 'createdAt'>;
+
+/** Multi-step dialog state, stored on the user row. */
+export type Dialog =
+  | { kind: 'trip'; step: 'from' }
+  | { kind: 'trip'; step: 'to'; fromId: string }
+  | { kind: 'trip'; step: 'time'; fromId: string; toId: string }
+  | {
+      kind: 'trip';
+      step: 'weekdays';
+      fromId: string;
+      toId: string;
+      line: string;
+      trainNumber: string;
+      departureMin: number;
+    };
+
+export class Repo {
+  constructor(readonly db: Db) {}
+
+  /** Finds or creates the user for a Telegram id, and marks them as seen. */
+  async touchUser(telegramId: number, language?: string): Promise<{ user: User; isNew: boolean }> {
+    const [existing] = await this.db
+      .update(schema.users)
+      .set({ lastSeenAt: new Date() })
+      .where(eq(schema.users.telegramId, telegramId))
+      .returning();
+    if (existing) return { user: existing, isNew: false };
+    const [user] = await this.db
+      .insert(schema.users)
+      .values({ telegramId, language: language?.startsWith('ca') ? 'ca' : 'es' })
+      .onConflictDoUpdate({ target: schema.users.telegramId, set: { lastSeenAt: new Date() } })
+      .returning();
+    return { user: user!, isNew: true };
+  }
+
+  async setDialog(userId: string, dialog: Dialog | null): Promise<void> {
+    await this.db.update(schema.users).set({ dialog }).where(eq(schema.users.id, userId));
+  }
+
+  async deleteUser(userId: string): Promise<void> {
+    await this.db.delete(schema.users).where(eq(schema.users.id, userId));
+  }
+
+  async addTrip(userId: string, trip: NewTrip): Promise<Trip> {
+    const [row] = await this.db
+      .insert(schema.trips)
+      .values({ ...trip, userId })
+      .returning();
+    return row!;
+  }
+
+  async listTrips(userId: string): Promise<Trip[]> {
+    return this.db
+      .select()
+      .from(schema.trips)
+      .where(eq(schema.trips.userId, userId))
+      .orderBy(schema.trips.departureMin);
+  }
+
+  async deleteTrip(userId: string, tripId: string): Promise<boolean> {
+    const rows = await this.db
+      .delete(schema.trips)
+      .where(and(eq(schema.trips.id, tripId), eq(schema.trips.userId, userId)))
+      .returning({ id: schema.trips.id });
+    return rows.length > 0;
+  }
+
+  /** Every active trip with its owner's Telegram id and pseudonym (for the watcher). */
+  async activeTrips(): Promise<(Trip & { telegramId: number; pseudonym: string })[]> {
+    const rows = await this.db
+      .select({
+        trip: schema.trips,
+        telegramId: schema.users.telegramId,
+        pseudonym: schema.users.pseudonym,
+      })
+      .from(schema.trips)
+      .innerJoin(schema.users, eq(schema.trips.userId, schema.users.id))
+      .where(eq(schema.trips.active, true));
+    return rows.map((r) => ({ ...r.trip, telegramId: r.telegramId, pseudonym: r.pseudonym }));
+  }
+
+  async getWatch(tripId: string, serviceDate: string) {
+    const [row] = await this.db
+      .select()
+      .from(schema.watches)
+      .where(and(eq(schema.watches.tripId, tripId), eq(schema.watches.serviceDate, serviceDate)));
+    return row ?? null;
+  }
+
+  async saveWatch(row: typeof schema.watches.$inferInsert): Promise<void> {
+    await this.db
+      .insert(schema.watches)
+      .values(row)
+      .onConflictDoUpdate({
+        target: [schema.watches.tripId, schema.watches.serviceDate],
+        set: {
+          state: row.state,
+          watchedTripId: row.watchedTripId,
+          cardMessageId: row.cardMessageId,
+          updatedAt: new Date(),
+        },
+      });
+  }
+
+  async logNotification(row: typeof schema.notifications.$inferInsert): Promise<void> {
+    await this.db.insert(schema.notifications).values(row);
+  }
+
+  async logQuestion(row: typeof schema.questions.$inferInsert): Promise<void> {
+    await this.db.insert(schema.questions).values(row);
+  }
+
+  async countUsers(): Promise<{ users: number; withTrip: number }> {
+    const [u] = await this.db.select({ n: sql<number>`count(*)::int` }).from(schema.users);
+    const [t] = await this.db
+      .select({ n: sql<number>`count(distinct ${schema.trips.userId})::int` })
+      .from(schema.trips);
+    return { users: u!.n, withTrip: t!.n };
+  }
+}

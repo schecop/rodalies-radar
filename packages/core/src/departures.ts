@@ -27,7 +27,8 @@ export function madridClock(at: Date): { date: string; seconds: number } {
   };
 }
 
-function shiftDate(date: string, days: number): string {
+/** "20261204" + 1 → "20261205". */
+export function shiftDate(date: string, days: number): string {
   const d = new Date(
     Date.UTC(Number(date.slice(0, 4)), Number(date.slice(4, 6)) - 1, Number(date.slice(6))),
   );

@@ -34,6 +34,8 @@ export const users = pgTable('users', {
   language: text('language').notNull().default('es'),
   /** Delay thresholds etc.; null = DEFAULT_WARNING_POLICY. */
   policy: jsonb('policy'),
+  /** Where the user is in a multi-step dialog (trip setup), or null. */
+  dialog: jsonb('dialog'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -47,7 +49,14 @@ export const trips = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     fromStationId: text('from_station_id').notNull(),
     toStationId: text('to_station_id').notNull(),
-    /** Usual departure, minutes after local midnight (07:50 → 470). */
+    /**
+     * The usual train: line + number + departure time, not a schedule id, so it survives
+     * schedule variants (ADR-0001). If that number does not run on a day, the nearest
+     * departure on the same section is watched instead, and the card says so.
+     */
+    line: text('line').notNull(),
+    trainNumber: text('train_number').notNull(),
+    /** Usual departure from the origin, minutes after local midnight (07:50 → 470). */
     departureMin: smallint('departure_min').notNull(),
     /** Bitmask, Monday = 1 … Sunday = 64. Weekdays = 31. */
     weekdays: smallint('weekdays').notNull().default(31),
