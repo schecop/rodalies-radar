@@ -164,3 +164,23 @@ describe('notifications for a watched train', () => {
     ]);
   });
 });
+
+describe('notifications: unknown is not the same as fine', () => {
+  it('does not say "no data" for a train that has not started yet', () => {
+    const r = decideNotifications(EMPTY_WATCH_STATE, {
+      train: 'not_started',
+      minutesToDeparture: 10,
+      incidents: [],
+    });
+    expect(r.notifications).toEqual([]);
+  });
+
+  it('keeps notified incidents while the feed is down (unknown, not resolved)', () => {
+    const inc = alert({ id: 'X', text: 'Avería', lines: ['R2S'] });
+    const base = { train: null, minutesToDeparture: 30 } as const;
+    const a = decideNotifications(EMPTY_WATCH_STATE, { ...base, incidents: [inc] });
+    const down = decideNotifications(a.state, { ...base, incidents: null });
+    expect(down.notifications).toEqual([]);
+    expect(Object.keys(down.state.incidents)).toEqual(['X']);
+  });
+});

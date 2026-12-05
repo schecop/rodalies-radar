@@ -91,7 +91,8 @@ export function activeWatch(
     const train = usualTrainOn(timetable, commute, date);
     if (!train) continue;
     const startsAt = train.departure.departsAt - commute.watchBeforeMin * 60_000;
-    const endsAt = (train.departure.arrivesAt ?? train.departure.departsAt) + delaySec * 1000 + 5 * 60_000;
+    const endsAt =
+      (train.departure.arrivesAt ?? train.departure.departsAt) + delaySec * 1000 + 5 * 60_000;
     if (now.getTime() >= startsAt && now.getTime() <= endsAt) {
       return { date, train, startsAt, endsAt };
     }

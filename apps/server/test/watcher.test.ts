@@ -1,0 +1,205 @@
+import { RODALIES, type Alert, type Snapshot } from '@rodalies-radar/core';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { schema } from '../src/db/index.ts';
+import { Repo } from '../src/repo.ts';
+import { Watcher, type FeedView, type Sender } from '../src/watcher.ts';
+import { testDb, testTimetable } from './helpers.ts';
+
+const timetable = testTimetable();
+// Monday 7 Dec 2026. The usual train: R2S 28015, Castelldefels 07:32 → Sants 07:55.
+const TRIP_ID = '5140L28015R2S';
+const at = (hhmm: string) => new Date(`2026-12-07T${hhmm}:00+01:00`);
+
+function feed(
+  opts: { delaySec?: number; cancelled?: boolean; alerts?: Alert[] } | 'down' | 'missing',
+  now: Date,
+): FeedView {
+  if (opts === 'down')
+    return { snapshot: null, fetchedAt: null, downSince: new Date(now.getTime() - 120_000) };
+  const trains = new Map();
+  if (opts !== 'missing' && opts.delaySec !== undefined) {
+    trains.set(TRIP_ID, {
+      tripId: TRIP_ID,
+      trainNumber: '28015',
+      line: 'R2S',
+      delaySec: opts.delaySec,
+      cancelled: opts.cancelled ?? false,
+      nextStopId: '71705',
+      nextStopTime: null,
+    });
+  }
+  const alerts = new Map((opts === 'missing' ? [] : (opts.alerts ?? [])).map((a) => [a.id, a]));
+  const snapshot: Snapshot = { feedTimestamp: now.getTime() / 1000 - 10, alerts, trains };
+  return { snapshot, fetchedAt: now, downSince: null };
+}
+
+const alert = (id: string, text: string, startedAt: Date): Alert => ({
+  id,
+  version: text,
+  text,
+  lines: ['R2S'],
+  routeIds: ['51T0007R2S'],
+  stopIds: [],
+  taggedAllLines: false,
+  start: startedAt.getTime() / 1000,
+  end: null,
+});
+
+describe('watcher', () => {
+  let repo: Repo;
+  let messages: { id: number; chat: number; html: string; silent: boolean; edits: number }[];
+  let sender: Sender;
+  let userId: string;
+
+  const watcher = () =>
+    new Watcher({ repo, timetable: () => timetable, network: RODALIES, sender });
+  const card = () => messages.find((m) => m.html.startsWith('🚆'))!;
+  const notes = () => messages.filter((m) => !m.html.startsWith('🚆')).map((m) => m.html);
+
+  beforeEach(async () => {
+    repo = new Repo(await testDb());
+    messages = [];
+    sender = {
+      send: async (chat, html, { silent }) => {
+        messages.push({ id: messages.length + 1, chat, html, silent, edits: 0 });
+        return messages.length;
+      },
+      edit: async (_chat, id, html) => {
+        const m = messages.find((x) => x.id === id)!;
+        m.html = html;
+        m.edits++;
+      },
+    };
+    const { user } = await repo.touchUser(42);
+    userId = user.id;
+    await repo.addTrip(userId, {
+      fromStationId: '71705',
+      toStationId: '71801',
+      line: 'R2S',
+      trainNumber: '28015',
+      departureMin: 7 * 60 + 32,
+      weekdays: 31,
+    });
+  });
+
+  it('follows one morning: silent card, delay warning once, incident, cancellation', async () => {
+    const w = watcher();
+    // 06:20: before the window (opens 60 min before 07:32).
+    await w.tick(feed({}, at('06:20')), at('06:20'));
+    expect(messages).toEqual([]);
+
+    // 06:40: the card arrives silently; the train has not started, which is not "no data".
+    await w.tick(feed('missing', at('06:40')), at('06:40'));
+    expect(messages).toHaveLength(1);
+    expect(card().silent).toBe(true);
+    expect(card().html).toMatch(/R2S 28015.*Castelldefels 07:32 → Barcelona-Sants 07:55/);
+    expect(card().html).toMatch(/Aún no ha salido/);
+
+    // 07:20: +6 min → the card shows it and one warning with sound.
+    await w.tick(feed({ delaySec: 360 }, at('07:20')), at('07:20'));
+    expect(card().html).toMatch(/\+6 min.*sale ~07:38, llega ~08:01/);
+    expect(notes()).toEqual([expect.stringMatching(/va con <b>\+6 min<\/b>: sale ~07:38/)]);
+    expect(messages.at(-1)!.silent).toBe(false);
+
+    // 07:21: same data → no new message, no edit (only the "updated" line would change).
+    const edits = card().edits;
+    await w.tick(feed({ delaySec: 360 }, at('07:21')), at('07:21'));
+    expect(card().edits).toBe(edits);
+    expect(notes()).toHaveLength(1);
+
+    // 07:22: +5 then +6 again (oscillation) → silence.
+    await w.tick(feed({ delaySec: 300 }, at('07:22')), at('07:22'));
+    await w.tick(feed({ delaySec: 360 }, at('07:23')), at('07:23'));
+    expect(notes()).toHaveLength(1);
+
+    // 07:24: a live incident in Gavà (on the section) and planned works: one warning, works on the card only.
+    const incident = alert('INC', 'Retrasos por una avería en Gavà.', at('07:15'));
+    const works = alert(
+      'OBRAS',
+      'Por obras en Gavà del 1 al 20 de diciembre, cambios de horario.',
+      at('07:00'),
+    );
+    await w.tick(feed({ delaySec: 360, alerts: [incident, works] }, at('07:24')), at('07:24'));
+    expect(notes().at(-1)).toMatch(/Incidencia en tu tramo.*avería en Gavà/);
+    expect(notes()).toHaveLength(2);
+    expect(card().html).toMatch(/🚧 Por obras en Gavà/);
+
+    // 07:25: the incident clears → "resolved" once.
+    await w.tick(feed({ delaySec: 360, alerts: [works] }, at('07:25')), at('07:25'));
+    expect(notes().at(-1)).toMatch(/Ya no aparece la incidencia/);
+
+    // 07:26: cancelled → warning with the next train.
+    await w.tick(feed({ delaySec: 0, cancelled: true, alerts: [works] }, at('07:26')), at('07:26'));
+    expect(notes().at(-1)).toMatch(/Cancelado.*Siguiente: 08:02 R2S/);
+    expect(card().html).toMatch(/CANCELADO/);
+
+    // Every warning was logged for the latency metric.
+    const logged = await repo.db.select().from(schema.notifications);
+    expect(logged.map((n) => n.type)).toEqual([
+      'delayed',
+      'incident',
+      'incident_resolved',
+      'cancelled',
+    ]);
+  });
+
+  it('never repeats warnings after a restart, and says when Renfe data is missing', async () => {
+    await watcher().tick(feed({ delaySec: 600 }, at('07:00')), at('07:00'));
+    expect(notes()).toHaveLength(1);
+    // A new process (restart/deploy) with the same database: nothing is sent again.
+    await watcher().tick(feed({ delaySec: 600 }, at('07:01')), at('07:01'));
+    expect(notes()).toHaveLength(1);
+    expect(messages.filter((m) => m.html.startsWith('🚆'))).toHaveLength(1);
+
+    // Feed down: the card says so; no "resolved", no "on time".
+    await watcher().tick(feed('down', at('07:05')), at('07:05'));
+    expect(card().html).toMatch(/Tiempo real de Renfe no disponible/);
+    expect(card().html).toMatch(/sin datos de Renfe desde las 07:03/);
+  });
+
+  it('says "no data" once when a train that should be running is missing near departure', async () => {
+    // Boarding at Gavà (07:42): the train left Castelldefels at 07:32, so by 07:38 it should
+    // be in the feed. Boarding at the origin, "not started yet" is normal and never a warning.
+    await repo.db.delete(schema.trips);
+    await repo.addTrip(userId, {
+      fromStationId: '71706',
+      toStationId: '71801',
+      line: 'R2S',
+      trainNumber: '28015',
+      departureMin: 7 * 60 + 42,
+      weekdays: 31,
+    });
+    await watcher().tick(feed('missing', at('07:30')), at('07:30'));
+    expect(notes()).toEqual([]);
+    expect(card().html).toMatch(/Aún no ha salido/);
+    await watcher().tick(feed('missing', at('07:38')), at('07:38'));
+    await watcher().tick(feed('missing', at('07:39')), at('07:39'));
+    expect(notes()).toEqual([expect.stringMatching(/no da datos en vivo de tu R2S de las 07:42/)]);
+    expect(card().html).toMatch(/Renfe no da datos en vivo/);
+  });
+
+  it('watches the nearest train, and says so once, when the usual one does not run', async () => {
+    await repo.db.delete(schema.trips);
+    await repo.addTrip(userId, {
+      fromStationId: '71705',
+      toStationId: '71801',
+      line: 'R2S',
+      trainNumber: '99999', // renumbered or cancelled from the timetable
+      departureMin: 7 * 60 + 35,
+      weekdays: 31,
+    });
+    await watcher().tick(feed('missing', at('06:50')), at('06:50'));
+    await watcher().tick(feed('missing', at('06:51')), at('06:51'));
+    expect(notes()).toEqual([
+      expect.stringMatching(/tu tren habitual \(R2S 99999 de las 07:35\) no circula/),
+    ]);
+    expect(card().html).toMatch(/R2S 28015.*07:32/);
+  });
+
+  it('stays quiet on days the trip is not saved for, and after arrival', async () => {
+    const saturday = new Date('2026-12-05T07:00:00+01:00');
+    await watcher().tick(feed({ delaySec: 600 }, saturday), saturday);
+    await watcher().tick(feed({ delaySec: 0 }, at('08:30')), at('08:30'));
+    expect(messages).toEqual([]);
+  });
+});

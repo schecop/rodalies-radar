@@ -147,12 +147,18 @@ export type Notification =
   | { type: 'no_data' };
 
 export interface WatchInput {
-  /** The watched train's live state; null when Renfe has no data for it (or the feed is down). */
-  train: { delaySec: number; cancelled: boolean } | null;
+  /**
+   * The watched train's live state. 'not_started': not in the feed yet, which is normal shortly
+   * before it leaves its origin. null: Renfe has no data for it, or the feed is down.
+   */
+  train: { delaySec: number; cancelled: boolean } | 'not_started' | null;
   /** Minutes until the scheduled departure (negative once it has left). */
   minutesToDeparture: number;
-  /** Live incidents affecting the trip right now (already filtered by relevance and kind). */
-  incidents: Alert[];
+  /**
+   * Live incidents affecting the trip right now (already filtered by relevance and kind).
+   * null when unknown (feed down): notified incidents are kept, never reported as resolved.
+   */
+  incidents: Alert[] | null;
 }
 
 /**
@@ -167,7 +173,7 @@ export function decideNotifications(
   const out: Notification[] = [];
   const next: WatchState = { ...state, incidents: { ...state.incidents } };
 
-  if (input.train) {
+  if (input.train && input.train !== 'not_started') {
     if (input.train.cancelled) {
       if (!state.cancelledNotified) out.push({ type: 'cancelled' });
       next.cancelledNotified = true;
@@ -188,6 +194,7 @@ export function decideNotifications(
     }
     next.noDataNotified = false;
   } else if (
+    input.train === null &&
     !state.noDataNotified &&
     input.minutesToDeparture <= policy.noDataBeforeDepartureMin &&
     input.minutesToDeparture > -5
@@ -196,6 +203,7 @@ export function decideNotifications(
     next.noDataNotified = true;
   }
 
+  if (input.incidents === null) return { notifications: out, state: next };
   const current = new Map(input.incidents.map((a) => [a.id, a]));
   for (const alert of input.incidents) {
     if (!(alert.id in state.incidents)) out.push({ type: 'incident', alert });
