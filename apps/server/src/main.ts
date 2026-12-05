@@ -142,9 +142,11 @@ const poller: Poller = new Poller(db, {
   },
 });
 await poller.restore();
+log('feed state restored', { from: poller.lastOkAt });
 poller.start();
 
 await bot.api.setMyCommands(BOT_COMMANDS);
+log('bot commands set');
 void bot.start({
   drop_pending_updates: false,
   onStart: (me) => log('bot started', { username: me.username }),
