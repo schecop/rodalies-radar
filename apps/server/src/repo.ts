@@ -159,4 +159,16 @@ export class Repo {
     await this.db.update(schema.users).set({ pseudonym }).where(eq(schema.users.id, user.id));
     return { ...user, pseudonym };
   }
+
+  /** Whether a notification with this key (alert id) was already sent for a trip. */
+  async notificationSent(tripId: string, alertId: string): Promise<boolean> {
+    const [row] = await this.db
+      .select({ id: schema.notifications.id })
+      .from(schema.notifications)
+      .where(
+        and(eq(schema.notifications.tripId, tripId), eq(schema.notifications.alertId, alertId)),
+      )
+      .limit(1);
+    return Boolean(row);
+  }
 }

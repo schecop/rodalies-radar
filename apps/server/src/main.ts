@@ -5,7 +5,12 @@
  *
  * Run: pnpm start   ·   QUIET=1 sends every message without sound (night testing).
  */
-import { formatMadridTime, type Snapshot } from '@rodalies-radar/core';
+import {
+  formatMadridTime,
+  type ScheduleChange,
+  type Snapshot,
+  type Timetable,
+} from '@rodalies-radar/core';
 import { trace } from '@opentelemetry/api';
 import { Agent } from './agent/agent.ts';
 import { AnthropicLLM } from './agent/anthropic.ts';
@@ -16,6 +21,7 @@ import { TimetableService } from './gtfs.ts';
 import { createHttp } from './http.ts';
 import { Poller } from './poller.ts';
 import { Repo } from './repo.ts';
+import { notifyScheduleChanges } from './schedule-notices.ts';
 import { startTracing } from './tracing.ts';
 import { Watcher, type FeedView, type Sender } from './watcher.ts';
 
@@ -33,10 +39,34 @@ const { db, close } = connect();
 await runMigrations(db);
 const repo = new Repo(db);
 
+let ready = false;
+const pendingChanges: [ScheduleChange[], Timetable][] = [];
+async function flushChanges(): Promise<void> {
+  for (let next = pendingChanges.shift(); next; next = pendingChanges.shift()) {
+    const [changes, timetable] = next;
+    watcher.timetableChanged();
+    try {
+      const sent = await notifyScheduleChanges(changes, timetable, {
+        repo,
+        sender,
+        quiet: QUIET,
+        log,
+      });
+      log('schedule changes', { changes: changes.length, notified: sent });
+    } catch (error) {
+      log('schedule change notices failed', { error: String(error) });
+    }
+  }
+}
+
 const timetables: TimetableService = new TimetableService(config.dataDir + 'gtfs/', {
   network: config.network,
   log: (m) => log(`timetable: ${m}`),
-  onChanges: (): void => watcher.timetableChanged(),
+  // start() may refresh (file a day old) before the watcher and the bot exist: queue until ready.
+  onChanges: (changes, timetable): void => {
+    pendingChanges.push([changes, timetable]);
+    if (ready) void flushChanges();
+  },
 });
 await timetables.start();
 timetables.scheduleDaily();
@@ -147,6 +177,8 @@ poller.start();
 
 await bot.api.setMyCommands(BOT_COMMANDS);
 log('bot commands set');
+ready = true;
+void flushChanges();
 void bot.start({
   drop_pending_updates: false,
   onStart: (me) => log('bot started', { username: me.username }),
