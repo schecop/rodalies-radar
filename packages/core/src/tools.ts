@@ -19,7 +19,7 @@ import { planJourneys } from './journeys.ts';
 import type { Network } from './network.ts';
 import type { Alert, Snapshot } from './normalize.ts';
 import type { Station, Timetable } from './static.ts';
-import { findStations } from './stations.ts';
+import { findStations, stationTokens } from './stations.ts';
 import { compareLines } from './static.ts';
 
 export interface SavedTripInfo {
@@ -75,6 +75,20 @@ function station(ctx: ToolContext, query: unknown, field: string): Resolved {
       candidates: matches.filter((m) => m.score >= best.score).map((m) => m.station.name),
     };
   return { station: best.station };
+}
+
+/**
+ * A query that only names the city ("Barcelona", "BCN centre" is not one): every station whose
+ * name carries the city word. "Vic → Barcelona" means "to any Barcelona station", not "which one?".
+ */
+function cityStations(ctx: ToolContext, query: unknown): Station[] | null {
+  if (typeof query !== 'string') return null;
+  const words = stationTokens(query);
+  if (!words.length || !words.every((w) => ctx.network.cityWords.includes(w))) return null;
+  const out = [...ctx.timetable.stations.values()].filter((s) =>
+    stationTokens(s.name).some((w) => words.includes(w)),
+  );
+  return out.length ? out : null;
 }
 
 /** "now", or a Madrid date ("2026-12-07") and time ("07:30") given by the model. */
@@ -229,7 +243,11 @@ const nextTrainsTool: ToolDef = {
     type: 'object',
     properties: {
       from: { type: 'string', description: 'Origin station name or id' },
-      to: { type: 'string', description: 'Destination station name or id (optional)' },
+      to: {
+        type: 'string',
+        description:
+          'Destination station name or id, or a city ("Barcelona") for any of its stations (optional)',
+      },
       line: { type: 'string', description: 'Only this line, e.g. "R2S" (optional)' },
       date: { type: 'string', description: 'YYYY-MM-DD, for another day (optional)' },
       time: { type: 'string', description: 'HH:MM, departures from this time (optional)' },
@@ -241,7 +259,8 @@ const nextTrainsTool: ToolDef = {
     const from = station(ctx, input.from, 'from');
     if ('error' in from) return from;
     let to: Station | null = null;
-    if (input.to !== undefined && input.to !== null && input.to !== '') {
+    const city = cityStations(ctx, input.to);
+    if (!city && input.to !== undefined && input.to !== null && input.to !== '') {
       const r = station(ctx, input.to, 'to');
       if ('error' in r) return r;
       to = r.station;
@@ -250,23 +269,37 @@ const nextTrainsTool: ToolDef = {
     const isNow = input.date === undefined && input.time === undefined;
     const line =
       typeof input.line === 'string' && input.line ? input.line.toUpperCase() : undefined;
-    const departures = withLive(
-      nextTrains(ctx.timetable, from.station.id, to?.id ?? null, at, {
-        limit: limitOf(input.limit, 4, 8),
-        // From now, also show trains that left a few minutes ago: they may be running late.
-        lookBackSec: isNow ? 10 * 60 : 0,
-        ...(line ? { line } : {}),
-      }),
-      ctx.snapshot,
-      ctx.now,
-      ctx.feedDownSince,
-    ).filter((d) => !isNow || d.expectedDeparture >= ctx.now.getTime() - 60_000);
+    const limit = limitOf(input.limit, 4, 8);
+    let scheduled = nextTrains(ctx.timetable, from.station.id, to?.id ?? null, at, {
+      limit: city ? 60 : limit,
+      // From now, also show trains that left a few minutes ago: they may be running late.
+      lookBackSec: isNow ? 10 * 60 : 0,
+      ...(line ? { line } : {}),
+    });
+    if (city) {
+      // To the city: trains that reach any of its stations; arrival at the first one.
+      const ids = new Set(city.map((c) => c.id));
+      scheduled = scheduled
+        .flatMap((d) => {
+          const i = d.trip.stops.indexOf(d.from);
+          const stop = d.trip.stops.slice(i + 1).find((st) => ids.has(st.stopId));
+          return stop
+            ? [{ ...d, to: stop, arrivesAt: serviceTimeToEpoch(d.trip.serviceDate, stop.arrival) }]
+            : [];
+        })
+        .slice(0, limit);
+    }
+    const departures = withLive(scheduled, ctx.snapshot, ctx.now, ctx.feedDownSince).filter(
+      (d) => !isNow || d.expectedDeparture >= ctx.now.getTime() - 60_000,
+    );
     const nowSec = ctx.now.getTime() / 1000;
     return {
       from: from.station.name,
-      ...(to ? { to: to.name } : {}),
+      ...(to ? { to: to.name } : city ? { to: `any ${input.to} station` } : {}),
       feed: feedStatus(ctx),
-      trains: departures.map((d) => departureJson(d)),
+      trains: departures.map((d) =>
+        departureJson(d, city && d.to ? ctx.timetable.stations.get(d.to.stopId)?.name : undefined),
+      ),
       ...(departures.length === 0
         ? {
             note: to
@@ -296,6 +329,16 @@ const planJourney: ToolDef = {
   run(input, ctx) {
     const from = station(ctx, input.from, 'from');
     if ('error' in from) return from;
+    if (cityStations(ctx, input.to))
+      return {
+        error: `"${input.to}" has many stations: ask which one, or use next_trains with to="${input.to}" for trains reaching any of them`,
+        candidates: [
+          'Barcelona-Sants',
+          'Barcelona-Passeig de Gràcia',
+          'Barcelona Plaça de Catalunya',
+          'Barcelona El Clot',
+        ],
+      };
     const to = station(ctx, input.to, 'to');
     if ('error' in to) return to;
     const at = when(ctx, input.date, input.time);

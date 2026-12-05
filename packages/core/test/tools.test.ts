@@ -148,6 +148,23 @@ describe('agent tools', () => {
     });
   });
 
+  it('"Barcelona" as destination means any Barcelona station (FAILURES: Vic → Barcelona)', () => {
+    const { result, isError } = run('next_trains', {
+      from: 'Castelldefels',
+      to: 'Barcelona',
+      limit: 1,
+    });
+    expect(isError).toBe(false);
+    expect(result).toMatchObject({
+      to: 'any Barcelona station',
+      trains: [{ departs: '07:32', arrives: '07:55', to: 'Barcelona-Sants' }],
+    });
+    expect(run('plan_journey', { from: 'Castelldefels', to: 'barcelona' })).toMatchObject({
+      isError: true,
+      result: { candidates: expect.arrayContaining(['Barcelona-Sants']) },
+    });
+  });
+
   it('plan_journey: one change at Sants, and flags a connection that a live delay breaks', () => {
     const { result } = run('plan_journey', { from: 'Castelldefels', to: 'Aeroport' }) as {
       result: { journeys: Record<string, unknown>[] };

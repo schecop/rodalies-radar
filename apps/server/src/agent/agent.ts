@@ -91,7 +91,7 @@ const TEXTS = {
   refusal: 'No puedo ayudar con eso. Pregúntame por trenes de Rodalies, horarios o incidencias.',
 };
 
-const WEEKDAY_ES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const tracer = trace.getTracer('rodalies-radar.agent');
 
 export class Agent {
@@ -411,12 +411,15 @@ function setTraceAttrs(span: Span, pseudonym: string) {
   span.setAttributes({ 'langfuse.user.id': pseudonym, 'langfuse.session.id': pseudonym });
 }
 
-/** "[Now: Monday 2026-12-07 07:25, Europe/Madrid]": per message, so the system prompt stays cacheable. */
+/**
+ * "[2026-12-07 Mon 07:25 Europe/Madrid]": per message, so the system prompt stays cacheable.
+ * No words in any language: a Spanish prefix made the model answer English questions in Spanish.
+ */
 export function clockLine(now: Date): string {
   const { date, seconds } = madridClock(now);
   const iso = `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}`;
-  const weekday = WEEKDAY_ES[new Date(`${iso}T12:00:00Z`).getUTCDay()];
-  return `[Ahora: ${weekday} ${iso} ${formatMinutes(Math.floor(seconds / 60))}, hora de Madrid]`;
+  const weekday = WEEKDAYS[new Date(`${iso}T12:00:00Z`).getUTCDay()];
+  return `[${iso} ${weekday} ${formatMinutes(Math.floor(seconds / 60))} Europe/Madrid]`;
 }
 
 /** The model writes plain text with **bold**; Telegram gets escaped HTML. */

@@ -150,4 +150,13 @@ export class Repo {
       .where(where);
     return { turns: r!.turns, costUsd: Number(r!.costUsd) };
   }
+
+  /** A user for terminal checks and evals: pseudonym "test_…", excluded from the dashboard. */
+  async testUser(telegramId: number, name: string): Promise<User> {
+    const { user } = await this.touchUser(telegramId, 'es');
+    const pseudonym = `test_${name}`;
+    if (user.pseudonym === pseudonym) return user;
+    await this.db.update(schema.users).set({ pseudonym }).where(eq(schema.users.id, user.id));
+    return { ...user, pseudonym };
+  }
 }

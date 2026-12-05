@@ -48,7 +48,7 @@ describe('agent', () => {
     // The current time travels in the user message, so the system prompt stays cacheable.
     const first = llm.requests[0]!;
     expect(first.messages[0]!.content[0]).toMatchObject({
-      text: expect.stringMatching(/^\[Ahora: lunes 2026-12-07 07:25, hora de Madrid\]\n¿próximo/),
+      text: expect.stringMatching(/^\[2026-12-07 Mon 07:25 Europe\/Madrid\]\n¿próximo/),
     });
     // The tool result went back to the model, with the feed outage stated.
     const result = llm.requests[1]!.messages[2]!.content[0]!;
