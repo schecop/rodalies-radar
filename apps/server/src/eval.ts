@@ -33,11 +33,14 @@ const only = process.env.EVAL_ONLY?.split(',');
 const cases = CASES.filter((c) => !only || only.includes(c.id));
 const llm = new AnthropicLLM(requireEnv('ANTHROPIC_API_KEY'));
 
-function check(c: EvalCase, html: string, tools: string[]): string[] {
+function check(c: EvalCase, html: string, tools: string[], days: string[] = []): string[] {
   const problems: string[] = [];
   const called = tools.map((t) => t.replace(/!$/, ''));
   for (const t of c.tools ?? []) if (!called.includes(t)) problems.push(`did not call ${t}`);
   if (c.mustUseTool && called.length === 0) problems.push('answered without a tool');
+  if (c.toolDay && (!days.length || days.some((d) => !d.endsWith(c.toolDay!)))) {
+    problems.push(`asked for ${days.join(', ') || 'no day'}, not ${c.toolDay}`);
+  }
   for (const r of c.matches ?? []) if (!r.test(html)) problems.push(`missing ${r}`);
   for (const r of c.notMatches ?? []) if (r.test(html)) problems.push(`has ${r}`);
   if (c.language && guessLanguage(html) !== c.language)
@@ -58,7 +61,8 @@ for (const [i, c] of cases.entries()) {
   });
   for (const q of c.before ?? []) await agent.ask({ user, text: q });
   const a = await agent.ask({ user, text: c.question });
-  const problems = a.outcome === 'ok' ? check(c, a.html, a.tools) : [`outcome ${a.outcome}`];
+  const problems =
+    a.outcome === 'ok' ? check(c, a.html, a.tools, a.days) : [`outcome ${a.outcome}`];
   results.push({ id: c.id, ok: problems.length === 0, ms: a.latencyMs, usd: a.costUsd });
   console.log(
     `${problems.length ? '✗' : '✓'} ${c.id.padEnd(24)} ${String(a.latencyMs).padStart(5)} ms  tools ${a.tools.join(',') || '-'}${problems.length ? `\n    ${problems.join('; ')}\n    ${a.html.replace(/\n/g, '\n    ')}` : ''}`,

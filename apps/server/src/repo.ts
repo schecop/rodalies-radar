@@ -10,12 +10,34 @@ export type User = typeof schema.users.$inferSelect;
 export type Trip = typeof schema.trips.$inferSelect;
 export type NewTrip = Omit<typeof schema.trips.$inferInsert, 'id' | 'userId' | 'createdAt'>;
 
+/** What the user already said, carried through the steps ("de Gavà a Sants a las 8 L-V"). */
+export interface TripDraft {
+  toQuery?: string;
+  minutes?: number;
+  weekdays?: number;
+  /** Editing the time of this saved trip: the new train replaces it. */
+  replaceTripId?: string;
+}
+
+export interface PickedTrain {
+  line: string;
+  trainNumber: string;
+  departureMin: number;
+}
+
 /** Multi-step dialog state, stored on the user row. */
 export type Dialog =
-  | { kind: 'trip'; step: 'from' }
-  | { kind: 'trip'; step: 'to'; fromId: string }
-  | { kind: 'trip'; step: 'time'; fromId: string; toId: string }
-  | {
+  | ({ kind: 'trip'; step: 'from' } & TripDraft)
+  | ({ kind: 'trip'; step: 'to'; fromId: string } & TripDraft)
+  | ({
+      kind: 'trip';
+      step: 'time';
+      fromId: string;
+      toId: string;
+      /** The trains last offered as buttons, so "el segundo" or "el de las 19:29" can pick one. */
+      shown?: PickedTrain[];
+    } & TripDraft)
+  | ({
       kind: 'trip';
       step: 'weekdays';
       fromId: string;
@@ -23,7 +45,13 @@ export type Dialog =
       line: string;
       trainNumber: string;
       departureMin: number;
-    };
+      /** Days ticked so far with the L M X J V S D buttons. */
+      selected?: number;
+    } & TripDraft)
+  /** Changing the days of a saved trip. */
+  | { kind: 'days'; tripId: string; selected: number }
+  /** Just saved a trip: for a while, "lunes a miércoles" or "mejor a las 8" edits it. */
+  | { kind: 'saved'; tripId: string; at: number };
 
 export class Repo {
   constructor(readonly db: Db) {}
@@ -66,6 +94,27 @@ export class Repo {
       .from(schema.trips)
       .where(eq(schema.trips.userId, userId))
       .orderBy(schema.trips.departureMin);
+  }
+
+  async getTrip(userId: string, tripId: string): Promise<Trip | null> {
+    const [row] = await this.db
+      .select()
+      .from(schema.trips)
+      .where(and(eq(schema.trips.id, tripId), eq(schema.trips.userId, userId)));
+    return row ?? null;
+  }
+
+  async updateTrip(
+    userId: string,
+    tripId: string,
+    patch: Partial<Pick<Trip, 'weekdays'>>,
+  ): Promise<Trip | null> {
+    const [row] = await this.db
+      .update(schema.trips)
+      .set(patch)
+      .where(and(eq(schema.trips.id, tripId), eq(schema.trips.userId, userId)))
+      .returning();
+    return row ?? null;
   }
 
   async deleteTrip(userId: string, tripId: string): Promise<boolean> {

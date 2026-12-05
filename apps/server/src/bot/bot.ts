@@ -3,7 +3,17 @@
  * text goes to the agent (`deps.ask`). No LLM on the warning path: that lives in the watcher.
  */
 import {
+  DAY_INITIALS,
   findStations,
+  formatMinutes,
+  formatWeekdays,
+  mentionsDays,
+  normalizeText,
+  parseTrainChoices,
+  parseTimeOfDay,
+  parseTripRequest,
+  parseWeekdays,
+  resolveRoute,
   madridClock,
   nextTrains,
   resolveStation,
@@ -15,10 +25,13 @@ import {
   type Network,
   type Station,
   type Timetable,
+  type TrainChoice,
 } from '@rodalies-radar/core';
 import { Bot, InlineKeyboard, type BotConfig, type Context, type Transformer } from 'grammy';
 
-import type { Dialog, Repo, User } from '../repo.ts';
+import type { Dialog, PickedTrain, Repo, Trip, TripDraft, User } from '../repo.ts';
+
+type TimeDialog = Extract<Dialog, { step: 'time' }>;
 import * as t from './texts.ts';
 
 export interface BotDeps {
@@ -54,7 +67,7 @@ export function createBot(deps: BotDeps): Bot {
     });
   }
 
-  // Every update: find or create the user (private chats only).
+  // Private chats only.
   bot.use(async (ctx, next) => {
     if (ctx.chat?.type !== 'private' || !ctx.from) return;
     await next();
@@ -66,49 +79,100 @@ export function createBot(deps: BotDeps): Bot {
 
   const stations = () => deps.timetable().stations.values();
   const stationName = (id: string) => deps.timetable().stations.get(id)?.name ?? id;
+  const label = (trip: Trip) =>
+    t.tripLabel(
+      trip.line,
+      trip.departureMin,
+      stationName(trip.fromStationId),
+      stationName(trip.toStationId),
+    );
+  const draftOf = (d: TripDraft): TripDraft => {
+    const out: TripDraft = {};
+    if (d.toQuery !== undefined) out.toQuery = d.toQuery;
+    if (d.minutes !== undefined) out.minutes = d.minutes;
+    if (d.weekdays !== undefined) out.weekdays = d.weekdays;
+    if (d.replaceTripId !== undefined) out.replaceTripId = d.replaceTripId;
+    return out;
+  };
 
   /** Resolves a typed station; asks with buttons when ambiguous. Returns null if it asked. */
-  async function station(ctx: Context, query: string, role: 'f' | 't'): Promise<Station | null> {
+  async function station(
+    ctx: Context,
+    query: string,
+    role: 'f' | 't',
+  ): Promise<Station | 'asked' | 'none'> {
     const exact = resolveStation(stations(), query, deps.network);
     if (exact) return exact;
     const candidates = findStations(stations(), query, 5, deps.network);
-    if (candidates.length === 0) {
-      await ctx.reply(t.noStation(query), html);
-      return null;
-    }
+    if (candidates.length === 0) return 'none';
     const kb = new InlineKeyboard();
     for (const c of candidates) kb.text(c.station.name, `st:${role}:${c.station.id}`).row();
     await ctx.reply(t.pickStation(query), { ...html, reply_markup: kb });
-    return null;
+    return 'asked';
   }
 
   /** Next Monday-Friday date after today, to show a typical weekday timetable. */
-  function referenceDate(): string {
+  function referenceDate(weekdays?: number): string {
     let d = shiftDate(madridClock(now()).date, 1);
-    while (weekdayBit(d) & 96) d = shiftDate(d, 1);
+    const wanted = weekdays && weekdays & 31 ? weekdays & 31 : (weekdays ?? 31);
+    for (let i = 0; i < 7 && !(weekdayBit(d) & wanted); i++) d = shiftDate(d, 1);
     return d;
   }
 
-  async function afterFrom(ctx: Context, user: User, from: Station) {
-    await deps.repo.setDialog(user.id, { kind: 'trip', step: 'to', fromId: from.id });
+  function daysKeyboard(selected: number): InlineKeyboard {
+    const kb = new InlineKeyboard();
+    DAY_INITIALS.forEach((d, i) => kb.text(selected & (1 << i) ? `✅${d}` : d, `wdt:${1 << i}`));
+    kb.row().text('Lunes a viernes', 'wd:31').text('Todos los días', 'wd:127').row();
+    kb.text('Fines de semana', 'wd:96');
+    if (selected) kb.row().text(`💾 Guardar: ${formatWeekdays(selected)}`, `wd:${selected}`);
+    return kb;
+  }
+
+  async function afterFrom(ctx: Context, user: User, from: Station, draft: TripDraft) {
+    if (draft.toQuery) {
+      const { toQuery, ...rest } = draft;
+      await deps.repo.setDialog(user.id, { kind: 'trip', step: 'to', fromId: from.id, ...rest });
+      const to = await station(ctx, toQuery, 't');
+      if (typeof to === 'object') return afterTo(ctx, user, from.id, to, rest);
+      if (to === 'none') await ctx.reply(t.askTo(from.name), html);
+      return;
+    }
+    await deps.repo.setDialog(user.id, { kind: 'trip', step: 'to', fromId: from.id, ...draft });
     await ctx.reply(t.askTo(from.name), html);
   }
 
-  async function afterTo(ctx: Context, user: User, fromId: string, to: Station) {
+  async function afterTo(ctx: Context, user: User, fromId: string, to: Station, draft: TripDraft) {
     if (to.id === fromId) return void (await ctx.reply(t.sameStation, html));
     const scope = tripScope(deps.timetable(), fromId, to.id);
     if (scope.lines.length === 0) {
       return void (await ctx.reply(t.noDirect(stationName(fromId), to.name), html));
     }
-    await deps.repo.setDialog(user.id, { kind: 'trip', step: 'time', fromId, toId: to.id });
+    const { minutes, ...rest } = draft;
+    await deps.repo.setDialog(user.id, {
+      kind: 'trip',
+      step: 'time',
+      fromId,
+      toId: to.id,
+      ...rest,
+    });
+    if (minutes !== undefined) {
+      return afterTime(
+        ctx,
+        user,
+        { kind: 'trip', step: 'time', fromId, toId: to.id, ...rest },
+        minutes,
+      );
+    }
     await ctx.reply(t.askTime(stationName(fromId), to.name), html);
   }
 
-  async function afterTime(ctx: Context, fromId: string, toId: string, minutes: number) {
-    const date = referenceDate();
+  /** Offers the trains near a time as buttons, and remembers them for "el segundo". */
+  async function afterTime(ctx: Context, user: User, dialog: TimeDialog, minutes: number) {
+    const { fromId, toId, weekdays } = dialog;
+    const date = referenceDate(weekdays);
     const at = new Date(serviceTimeToEpoch(date, Math.max(0, minutes - 45) * 60));
     const trains = nextTrains(deps.timetable(), fromId, toId, at, {
-      limit: 8,
+      limit: 12,
       horizonSec: 90 * 60,
     }).filter((d) => d.trip.serviceDate === date);
     if (trains.length === 0) return void (await ctx.reply(t.noTrainsNear(minutes), html));
@@ -126,16 +190,229 @@ export function createBot(deps: BotDeps): Bot {
         `tr:${d.trip.line}:${d.trip.trainNumber}:${depMin}`,
       ).row();
     }
-    await ctx.reply(t.pickTrain(stationName(fromId), stationName(toId), minutes), {
-      ...html,
-      reply_markup: kb,
-    });
+    const offered: PickedTrain[] = shown.map((d) => ({
+      line: d.trip.line,
+      trainNumber: d.trip.trainNumber,
+      departureMin: Math.round(d.from.departure / 60),
+    }));
+    await deps.repo.setDialog(user.id, { ...dialog, shown: offered });
+    await ctx.reply(
+      `${t.pickTrain(stationName(fromId), stationName(toId), minutes)}\n${t.pickHint}`,
+      { ...html, reply_markup: kb },
+    );
   }
 
-  async function startTrip(ctx: Context, user: User) {
+  /** A train leaving at exactly this minute between the two stations on a typical day. */
+  function trainAt(fromId: string, toId: string, minutes: number, weekdays?: number) {
+    const date = referenceDate(weekdays);
+    return nextTrains(
+      deps.timetable(),
+      fromId,
+      toId,
+      new Date(serviceTimeToEpoch(date, Math.max(0, minutes - 1) * 60)),
+      { limit: 10, horizonSec: 3 * 60 },
+    ).find((d) => d.trip.serviceDate === date && Math.round(d.from.departure / 60) === minutes);
+  }
+
+  const asPicked = (d: {
+    trip: { line: string; trainNumber: string };
+    from: { departure: number };
+  }) => ({
+    line: d.trip.line,
+    trainNumber: d.trip.trainNumber,
+    departureMin: Math.round(d.from.departure / 60),
+  });
+
+  /** "el segundo" / "el de las 19:29" / "el 25555" → a train, from the list shown or the timetable. */
+  function resolveChoice(dialog: TimeDialog, c: TrainChoice): PickedTrain | null {
+    const shown = dialog.shown ?? [];
+    if (c.ordinal !== undefined) {
+      return (c.ordinal === -1 ? shown.at(-1) : shown[c.ordinal - 1]) ?? null;
+    }
+    if (c.minutes !== undefined) {
+      const listed = shown.find((x) => x.departureMin === c.minutes);
+      if (listed) return listed;
+      const d = trainAt(dialog.fromId, dialog.toId, c.minutes, dialog.weekdays);
+      return d ? asPicked(d) : null;
+    }
+    if (c.trainNumber !== undefined) {
+      const listed = shown.find((x) => x.trainNumber === c.trainNumber);
+      if (listed) return listed;
+      const d = trainByNumber(dialog.fromId, dialog.toId, c.trainNumber, dialog.weekdays);
+      return d ? asPicked(d) : null;
+    }
+    return null;
+  }
+
+  /** Several trains for one route, each on its own days: one saved trip per train. */
+  async function saveTrips(
+    ctx: Context,
+    user: User,
+    dialog: TimeDialog,
+    items: (PickedTrain & { weekdays: number })[],
+  ) {
+    if (dialog.replaceTripId) await deps.repo.deleteTrip(user.id, dialog.replaceTripId);
+    const saved: Trip[] = [];
+    for (const item of items) {
+      saved.push(
+        await deps.repo.addTrip(user.id, {
+          fromStationId: dialog.fromId,
+          toStationId: dialog.toId,
+          line: item.line,
+          trainNumber: item.trainNumber,
+          departureMin: item.departureMin,
+          weekdays: item.weekdays,
+        }),
+      );
+    }
+    await deps.repo.setDialog(user.id, null);
+    log('trip saved', { pseudonym: user.pseudonym, trains: items.length });
+    const trips = await deps.repo.listTrips(user.id);
+    const hasReturn = trips.some(
+      (x) => x.fromStationId === dialog.toId && x.toStationId === dialog.fromId,
+    );
+    const kb = new InlineKeyboard();
+    if (!hasReturn) kb.text('↩️ Guardar la vuelta', `ret:${saved[0]!.id}`);
+    await ctx.reply(
+      t.tripsSaved(
+        stationName(dialog.fromId),
+        stationName(dialog.toId),
+        items.map((i) => ({ line: i.line, time: i.departureMin, weekdays: i.weekdays })),
+      ),
+      { ...html, ...(hasReturn ? {} : { reply_markup: kb }) },
+    );
+  }
+
+  /** The train with this number between the two stations on a typical day, if any. */
+  function trainByNumber(fromId: string, toId: string, number: string, weekdays?: number) {
+    const date = referenceDate(weekdays);
+    return nextTrains(deps.timetable(), fromId, toId, new Date(serviceTimeToEpoch(date, 0)), {
+      limit: 400,
+      horizonSec: 28 * 3600,
+    }).find((d) => d.trip.serviceDate === date && d.trip.trainNumber === number);
+  }
+
+  async function pickedTrain(
+    ctx: Context,
+    user: User,
+    dialog: TimeDialog,
+    train: PickedTrain,
+    weekdays?: number | null,
+  ) {
+    const next: Dialog = {
+      kind: 'trip',
+      step: 'weekdays',
+      fromId: dialog.fromId,
+      toId: dialog.toId,
+      ...train,
+      ...draftOf(dialog),
+    };
+    const days = weekdays ?? dialog.weekdays;
+    if (days) return saveTrip(ctx, user, next, days);
+    await deps.repo.setDialog(user.id, { ...next, selected: 0 });
+    await ctx.reply(t.askWeekdays, { ...html, reply_markup: daysKeyboard(0) });
+  }
+
+  async function saveTrip(
+    ctx: Context,
+    user: User,
+    d: Extract<Dialog, { step: 'weekdays' }>,
+    weekdays: number,
+  ) {
+    if (d.replaceTripId) await deps.repo.deleteTrip(user.id, d.replaceTripId);
+    const trip = await deps.repo.addTrip(user.id, {
+      fromStationId: d.fromId,
+      toStationId: d.toId,
+      line: d.line,
+      trainNumber: d.trainNumber,
+      departureMin: d.departureMin,
+      weekdays,
+    });
+    await deps.repo.setDialog(user.id, { kind: 'saved', tripId: trip.id, at: now().getTime() });
+    log('trip saved', { pseudonym: user.pseudonym, line: d.line, edited: !!d.replaceTripId });
+    const trips = await deps.repo.listTrips(user.id);
+    const hasReturn = trips.some((x) => x.fromStationId === d.toId && x.toStationId === d.fromId);
+    const kb = new InlineKeyboard().text('📅 Cambiar días', `days:${trip.id}`);
+    if (!hasReturn) kb.text('↩️ Guardar la vuelta', `ret:${trip.id}`);
+    await ctx.reply(
+      t.tripSaved(stationName(d.fromId), stationName(d.toId), d.line, d.departureMin, weekdays),
+      { ...html, reply_markup: kb },
+    );
+  }
+
+  async function setDays(ctx: Context, user: User, tripId: string, weekdays: number) {
+    const trip = await deps.repo.updateTrip(user.id, tripId, { weekdays });
+    await deps.repo.setDialog(user.id, null);
+    if (!trip) return void (await ctx.reply(t.noTrips, html));
+    log('trip days changed', { pseudonym: user.pseudonym });
+    await ctx.reply(t.daysUpdated(label(trip), weekdays), html);
+  }
+
+  async function editTime(ctx: Context, user: User, trip: Trip) {
+    await deps.repo.setDialog(user.id, {
+      kind: 'trip',
+      step: 'time',
+      fromId: trip.fromStationId,
+      toId: trip.toStationId,
+      weekdays: trip.weekdays,
+      replaceTripId: trip.id,
+    });
+    await ctx.reply(
+      t.askNewTime(stationName(trip.fromStationId), stationName(trip.toStationId)),
+      html,
+    );
+  }
+
+  async function startTrip(ctx: Context, user: User, text = '') {
     await deps.repo.setDialog(user.id, { kind: 'trip', step: 'from' });
+    if (text.trim()) {
+      const handled = await fromStep(ctx, user, text);
+      if (handled) return;
+    }
     await ctx.reply(t.ASK_FROM, html);
   }
+
+  /**
+   * The answer to "¿desde qué estación?": one station, or the whole trip in one message ("de Gavà
+   * a Sants a las 8, L-V"). Returns false when it is not about stations at all.
+   */
+  async function fromStep(ctx: Context, user: User, text: string): Promise<boolean> {
+    const req = parseTripRequest(text);
+    const draft: TripDraft = {};
+    if (req.minutes !== null) draft.minutes = req.minutes;
+    if (req.weekdays !== null) draft.weekdays = req.weekdays;
+    const route = resolveRoute(stations(), req.route, deps.network);
+    const query = route ? route.from : req.route || text;
+    if (route) draft.toQuery = route.to;
+    await deps.repo.setDialog(user.id, { kind: 'trip', step: 'from', ...draft });
+    const from = await station(ctx, query, 'f');
+    if (typeof from === 'object') await afterFrom(ctx, user, from, draft);
+    else if (from === 'none') return false;
+    return true;
+  }
+
+  /** A dialog answer the bot could not use: logged without the text, to find gaps (F7). */
+  const miss = (user: User, step: string, reason: string) =>
+    log('dialog miss', { pseudonym: user.pseudonym, step, reason });
+
+  async function toAgent(ctx: Context, user: User, text: string, note?: string) {
+    if (note) {
+      const d = user.dialog as Dialog | null;
+      miss(user, d?.kind === 'trip' ? d.step : (d?.kind ?? '-'), 'left for the agent');
+    }
+    if (!deps.ask) return void (await ctx.reply(t.agentUnavailable, html));
+    await ctx.replyWithChatAction('typing').catch(() => {});
+    const answer = await deps.ask({ user, text });
+    await ctx.reply(note ? `${answer}\n\n${note}` : answer, html);
+  }
+
+  /** A message that is clearly not an answer to the dialog's question. */
+  const looksLikeQuestion = (text: string) =>
+    /\?/.test(text) || (text.split(/\s+/).length > 6 && !/\d/.test(text) && !mentionsDays(text));
+  const isCancel = (text: string) =>
+    /^(cancela|cancelar|cancel|dejalo|olvidalo|olvidate|nada|salir|stop|para|da igual|deixa-ho|res)$/.test(
+      normalizeText(text).replace(/[.!]/g, ''),
+    );
 
   bot.command('start', async (ctx) => {
     const { user, isNew } = await userOf(ctx);
@@ -153,13 +430,14 @@ export function createBot(deps: BotDeps): Bot {
 
   bot.command(['viaje', 'nuevo'], async (ctx) => {
     const { user } = await userOf(ctx);
-    await startTrip(ctx, user);
+    const text = typeof ctx.match === 'string' ? ctx.match : '';
+    await startTrip(ctx, user, text);
   });
 
   bot.command(['cancelar', 'cancel'], async (ctx) => {
     const { user } = await userOf(ctx);
     await deps.repo.setDialog(user.id, null);
-    await ctx.reply(t.dialogCancelled, html);
+    await ctx.reply(user.dialog ? t.dialogCancelled : t.nothingToCancel, html);
   });
 
   bot.command(['mis_viajes', 'viajes'], async (ctx) => {
@@ -167,15 +445,17 @@ export function createBot(deps: BotDeps): Bot {
     const trips = await deps.repo.listTrips(user.id);
     if (trips.length === 0) return void (await ctx.reply(t.noTrips, html));
     const kb = new InlineKeyboard();
-    for (const trip of trips) {
-      const days = t.WEEKDAY_LABELS[trip.weekdays] ?? 'días elegidos';
-      kb.text(
-        `🗑️ ${trip.line} ${String(Math.floor(trip.departureMin / 60)).padStart(2, '0')}:${String(trip.departureMin % 60).padStart(2, '0')} ${stationName(trip.fromStationId)} → ${stationName(trip.toStationId)}, ${days}`,
-        `del:${trip.id}`,
-      ).row();
-    }
+    const lines = trips.map(
+      (trip, i) => `${i + 1}. ${label(trip)}, ${formatWeekdays(trip.weekdays)}`,
+    );
+    trips.forEach((trip, i) => {
+      kb.text(`${i + 1} · 📅 Días`, `days:${trip.id}`)
+        .text(`${i + 1} · 🕐 Hora`, `time:${trip.id}`)
+        .text(`${i + 1} · 🗑️ Quitar`, `del:${trip.id}`)
+        .row();
+    });
     kb.text('➕ Añadir otro', 'newtrip');
-    await ctx.reply(t.tripsHeader, { ...html, reply_markup: kb });
+    await ctx.reply(t.tripsHeader(lines), { ...html, reply_markup: kb });
   });
 
   bot.command('borrar', async (ctx) => {
@@ -207,57 +487,79 @@ export function createBot(deps: BotDeps): Bot {
       await ctx.reply(ok ? t.tripDeleted : t.noTrips, html);
       return;
     }
+    if ((kind === 'days' || kind === 'time' || kind === 'ret') && a) {
+      const trip = await deps.repo.getTrip(user.id, a);
+      if (!trip) return void (await ctx.reply(t.noTrips, html));
+      await ctx.editMessageReplyMarkup().catch(() => {});
+      if (kind === 'time') return editTime(ctx, user, trip);
+      if (kind === 'ret') {
+        await deps.repo.setDialog(user.id, {
+          kind: 'trip',
+          step: 'time',
+          fromId: trip.toStationId,
+          toId: trip.fromStationId,
+          weekdays: trip.weekdays,
+        });
+        const back = tripScope(deps.timetable(), trip.toStationId, trip.fromStationId);
+        if (back.lines.length === 0) {
+          await deps.repo.setDialog(user.id, null);
+          return void (await ctx.reply(
+            t.noDirect(stationName(trip.toStationId), stationName(trip.fromStationId)),
+            html,
+          ));
+        }
+        return void (await ctx.reply(
+          t.askReturnTime(stationName(trip.toStationId), stationName(trip.fromStationId)),
+          html,
+        ));
+      }
+      await deps.repo.setDialog(user.id, {
+        kind: 'days',
+        tripId: trip.id,
+        selected: trip.weekdays,
+      });
+      await ctx.reply(t.askEditDays(label(trip)), {
+        ...html,
+        reply_markup: daysKeyboard(trip.weekdays),
+      });
+      return;
+    }
+    if (kind === 'wdset' && a && b) {
+      await ctx.editMessageReplyMarkup().catch(() => {});
+      if (a === 'no')
+        return void (await ctx.reply(t.deleteCancelled.replace('borrado', 'cambiado'), html));
+      return setDays(ctx, user, a, Number(b));
+    }
     if (kind === 'st' && b && dialog?.kind === 'trip') {
       const s = deps.timetable().stations.get(b);
       if (!s) return;
       await ctx.editMessageReplyMarkup().catch(() => {});
-      if (a === 'f' && dialog.step === 'from') return afterFrom(ctx, user, s);
-      if (a === 't' && dialog.step === 'to') return afterTo(ctx, user, dialog.fromId, s);
+      if (a === 'f' && dialog.step === 'from') return afterFrom(ctx, user, s, draftOf(dialog));
+      if (a === 't' && dialog.step === 'to') {
+        return afterTo(ctx, user, dialog.fromId, s, draftOf(dialog));
+      }
       return;
     }
     if (kind === 'tr' && a && b && c && dialog?.kind === 'trip' && dialog.step === 'time') {
       await ctx.editMessageReplyMarkup().catch(() => {});
-      await deps.repo.setDialog(user.id, {
-        kind: 'trip',
-        step: 'weekdays',
-        fromId: dialog.fromId,
-        toId: dialog.toId,
-        line: a,
-        trainNumber: b,
-        departureMin: Number(c),
-      });
-      const kb = new InlineKeyboard()
-        .text('Lunes a viernes', 'wd:31')
-        .row()
-        .text('Todos los días', 'wd:127')
-        .row()
-        .text('Fines de semana', 'wd:96');
-      await ctx.reply(t.askWeekdays, { ...html, reply_markup: kb });
+      return pickedTrain(ctx, user, dialog, { line: a, trainNumber: b, departureMin: Number(c) });
+    }
+    const daysDialog =
+      dialog?.kind === 'days' || (dialog?.kind === 'trip' && dialog.step === 'weekdays')
+        ? dialog
+        : null;
+    if (kind === 'wdt' && a && daysDialog) {
+      const selected = (daysDialog.selected ?? 0) ^ Number(a);
+      await deps.repo.setDialog(user.id, { ...daysDialog, selected });
+      await ctx.editMessageReplyMarkup({ reply_markup: daysKeyboard(selected) }).catch(() => {});
       return;
     }
-    if (kind === 'wd' && a && dialog?.kind === 'trip' && dialog.step === 'weekdays') {
-      await ctx.editMessageReplyMarkup().catch(() => {});
+    if (kind === 'wd' && a && daysDialog) {
       const weekdays = Number(a);
-      await deps.repo.addTrip(user.id, {
-        fromStationId: dialog.fromId,
-        toStationId: dialog.toId,
-        line: dialog.line,
-        trainNumber: dialog.trainNumber,
-        departureMin: dialog.departureMin,
-        weekdays,
-      });
-      await deps.repo.setDialog(user.id, null);
-      log('trip saved', { pseudonym: user.pseudonym, line: dialog.line });
-      await ctx.reply(
-        t.tripSaved(
-          stationName(dialog.fromId),
-          stationName(dialog.toId),
-          dialog.line,
-          dialog.departureMin,
-          t.WEEKDAY_LABELS[weekdays] ?? 'los días elegidos',
-        ),
-        html,
-      );
+      if (!weekdays) return void (await ctx.reply(t.noDaysSelected, html));
+      await ctx.editMessageReplyMarkup().catch(() => {});
+      if (daysDialog.kind === 'days') return setDays(ctx, user, daysDialog.tripId, weekdays);
+      return saveTrip(ctx, user, daysDialog, weekdays);
     }
   });
 
@@ -265,31 +567,154 @@ export function createBot(deps: BotDeps): Bot {
     const text = ctx.message.text.trim();
     if (text.startsWith('/')) return void (await ctx.reply(t.HELP, html));
     const { user } = await userOf(ctx);
-    const dialog = user.dialog as Dialog | null;
+    let dialog = user.dialog as Dialog | null;
+
+    if (dialog && isCancel(text)) {
+      await deps.repo.setDialog(user.id, null);
+      return void (await ctx.reply(t.dialogCancelled, html));
+    }
+
+    // Just saved, or editing days: a short answer naming days or a time edits the trip.
+    if (dialog?.kind === 'saved' && now().getTime() - dialog.at > 30 * 60_000) dialog = null;
+    if (dialog?.kind === 'saved' || dialog?.kind === 'days') {
+      const weekdays = parseWeekdays(text);
+      if (weekdays !== null) return setDays(ctx, user, dialog.tripId, weekdays);
+      const minutes = looksLikeQuestion(text) ? null : parseTimeOfDay(text);
+      if (minutes !== null && dialog.kind === 'saved') {
+        const trip = await deps.repo.getTrip(user.id, dialog.tripId);
+        if (trip) {
+          return afterTime(
+            ctx,
+            user,
+            {
+              kind: 'trip',
+              step: 'time',
+              fromId: trip.fromStationId,
+              toId: trip.toStationId,
+              weekdays: trip.weekdays,
+              replaceTripId: trip.id,
+            },
+            minutes,
+          );
+        }
+      }
+      await deps.repo.setDialog(user.id, null);
+      return toAgent(ctx, user, text);
+    }
+
     if (dialog?.kind === 'trip') {
       if (dialog.step === 'from') {
-        const s = await station(ctx, text, 'f');
-        if (s) await afterFrom(ctx, user, s);
-        return;
+        if (await fromStep(ctx, user, text)) return;
+        if (looksLikeQuestion(text)) {
+          await deps.repo.setDialog(user.id, null);
+          return toAgent(ctx, user, text, t.leftDialog);
+        }
+        miss(user, dialog.step, 'no station');
+        return void (await ctx.reply(t.noStation(text), html));
       }
       if (dialog.step === 'to') {
-        const s = await station(ctx, text, 't');
-        if (s) await afterTo(ctx, user, dialog.fromId, s);
-        return;
+        const req = parseTripRequest(
+          text.replace(/^\s*(a|al|hasta|hacia|to|cap a|fins a)\s+/i, ''),
+        );
+        const draft = draftOf(dialog);
+        if (req.minutes !== null) draft.minutes = req.minutes;
+        if (req.weekdays !== null) draft.weekdays = req.weekdays;
+        await deps.repo.setDialog(user.id, { ...dialog, ...draft });
+        const s = await station(ctx, req.route || text, 't');
+        if (typeof s === 'object') return afterTo(ctx, user, dialog.fromId, s, draft);
+        if (s === 'asked') return;
+        if (looksLikeQuestion(text)) {
+          await deps.repo.setDialog(user.id, null);
+          return toAgent(ctx, user, text, t.leftDialog);
+        }
+        miss(user, dialog.step, 'no station');
+        return void (await ctx.reply(t.noStation(text), html));
       }
       if (dialog.step === 'time') {
-        const minutes = parseClockLoose(text);
-        if (minutes === null) return void (await ctx.reply(t.badTime, html));
-        await afterTime(ctx, dialog.fromId, dialog.toId, minutes);
-        return;
+        // "el segundo", "el de las 19:29", "de lunes a miércoles el primero, jueves y viernes el segundo".
+        const choices = parseTrainChoices(text);
+        const bareTime = choices?.length === 1 && choices[0]!.minutes !== undefined;
+        // Before any list is shown, a bare time means "around then", not "that exact train".
+        if (choices && !(bareTime && !dialog.shown)) {
+          const picked = choices.map((c) => ({ c, train: resolveChoice(dialog, c) }));
+          const missing = picked.find((p) => !p.train);
+          if (!missing) {
+            if (picked.length === 1) {
+              return pickedTrain(ctx, user, dialog, picked[0]!.train!, picked[0]!.c.weekdays);
+            }
+            if (picked.some((p) => p.c.weekdays === null)) {
+              miss(user, 'time', 'trains without days');
+              return void (await ctx.reply(t.clarifyDays, html));
+            }
+            return saveTrips(
+              ctx,
+              user,
+              dialog,
+              picked.map((p) => ({ ...p.train!, weekdays: p.c.weekdays! })),
+            );
+          }
+          if (!bareTime) {
+            miss(user, 'time', 'train not found');
+            const m = missing.c.minutes;
+            return void (await ctx.reply(
+              m !== undefined ? t.trainNotListed(formatMinutes(m)) : t.clarifyTrain,
+              html,
+            ));
+          }
+          // A bare time with no train at that minute: a new time to search around (below).
+        }
+        // Days alone ("de lunes a jueves"): note them, the train comes next.
+        const days = parseWeekdays(text);
+        if (days !== null) {
+          await deps.repo.setDialog(user.id, { ...dialog, weekdays: days });
+          return void (await ctx.reply(t.daysNoted(days), html));
+        }
+        const req = parseTripRequest(text);
+        const minutes = req.minutes ?? parseTimeOfDay(text);
+        if (minutes !== null && !/\?/.test(text)) {
+          const next = req.weekdays !== null ? { ...dialog, weekdays: req.weekdays } : dialog;
+          return afterTime(ctx, user, next, minutes);
+        }
+        if (looksLikeQuestion(text)) {
+          await deps.repo.setDialog(user.id, null);
+          return toAgent(ctx, user, text, t.leftDialog);
+        }
+        miss(user, 'time', dialog.shown ? 'no train' : 'no time');
+        return void (await ctx.reply(dialog.shown ? t.clarifyTrain : t.badTime, html));
       }
-      // Waiting for a weekday button: a typed message means they moved on.
+      if (dialog.step === 'weekdays') {
+        const weekdays = parseWeekdays(text);
+        if (weekdays !== null) return saveTrip(ctx, user, dialog, weekdays);
+        if (mentionsDays(text) && !/\?/.test(text)) {
+          miss(user, 'weekdays', 'no days');
+          return void (await ctx.reply(t.askWeekdays, {
+            ...html,
+            reply_markup: daysKeyboard(dialog.selected ?? 0),
+          }));
+        }
+      }
+      // Something else: they moved on.
       await deps.repo.setDialog(user.id, null);
+      return toAgent(ctx, user, text, t.leftDialog);
     }
-    if (!deps.ask) return void (await ctx.reply(t.agentUnavailable, html));
-    await ctx.replyWithChatAction('typing').catch(() => {});
-    const answer = await deps.ask({ user, text });
-    await ctx.reply(answer, html);
+
+    // No dialog. "solo martes y jueves": days for a saved trip, confirmed with a button.
+    const weekdays = parseWeekdays(text);
+    if (weekdays !== null) {
+      const trips = await deps.repo.listTrips(user.id);
+      if (trips.length) {
+        const kb = new InlineKeyboard();
+        for (const trip of trips) kb.text(label(trip), `wdset:${trip.id}:${weekdays}`).row();
+        kb.text('No, nada', 'wdset:no:0');
+        return void (await ctx.reply(t.pickTripForDays(weekdays), { ...html, reply_markup: kb }));
+      }
+    }
+    // "guarda mi tren de Gavà a Sants a las 8": the trip dialog, already filled in.
+    if (SAVE_INTENT.test(normalizeText(text))) {
+      const route = resolveRoute(stations(), parseTripRequest(text).route, deps.network);
+      if (route) return startTrip(ctx, user, text);
+    }
+    return toAgent(ctx, user, text);
   });
 
   bot.catch((err) => {
@@ -299,14 +724,8 @@ export function createBot(deps: BotDeps): Bot {
   return bot;
 }
 
-/** parseClock, tolerant of "a las 7:50", "7:50h", "sobre las 8". */
-function parseClockLoose(text: string): number | null {
-  const m = /(\d{1,2})(?:[:.h,'](\d{2}))?/.exec(text);
-  if (!m) return null;
-  const h = Number(m[1]);
-  const min = m[2] ? Number(m[2]) : 0;
-  return h <= 23 && min <= 59 ? h * 60 + min : null;
-}
+const SAVE_INTENT =
+  /^(?:guarda|guardar|guardame|apunta|apuntame|anade|desa|desam|save|vigila|vigilame|avisame|avisam)\b|\bmi (?:tren|trayecto) (?:es|habitual)\b/;
 
 export const BOT_COMMANDS = [
   { command: 'viaje', description: 'Guardar un trayecto habitual' },

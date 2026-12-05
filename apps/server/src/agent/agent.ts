@@ -72,6 +72,8 @@ export interface AgentAnswer {
   html: string;
   outcome: 'ok' | 'max_iterations' | 'refusal' | 'error' | 'capped_user' | 'capped_global';
   tools: string[];
+  /** The service days the trip tools answered for ("2026-12-07 Mon"), for evals. */
+  days?: string[];
   llmCalls: number;
   usage: LLMUsage;
   costUsd: number;
@@ -200,6 +202,7 @@ export class Agent {
     let usage = ZERO_USAGE;
     let llmCalls = 0;
     const tools: string[] = [];
+    const days: string[] = [];
     let reply: string | null = null;
     let outcome: AgentAnswer['outcome'] = 'max_iterations';
 
@@ -293,6 +296,8 @@ export class Agent {
           }
         });
         tools.push(r.isError ? `${c.name}!` : c.name);
+        const day = (r.result as { day?: unknown }).day;
+        if (typeof day === 'string') days.push(day);
         results.push({
           type: 'tool_result',
           id: c.id,
@@ -309,6 +314,7 @@ export class Agent {
       html: toTelegramHtml(finalText),
       outcome,
       tools,
+      days,
       llmCalls,
       usage,
       costUsd: costUsd(this.config.model, usage),

@@ -10,6 +10,8 @@ export interface EvalCase {
   question: string;
   /** Every one of these tools must be called (any order). */
   tools?: string[];
+  /** Every trip tool call must ask for this weekday (its result's "day"), e.g. 'Mon'. */
+  toolDay?: string;
   /** The answer must call at least one tool before answering. */
   mustUseTool?: boolean;
   matches?: RegExp[];
@@ -57,6 +59,28 @@ export const CASES: EvalCase[] = [
     question: '¿va con retraso mi tren?',
     tools: ['my_trips'],
     matches: [/\/viaje/],
+  },
+  {
+    // F12: after leaving the trip dialog, the agent offered "¿Quieres que guarde esto?".
+    id: 'no-offer-to-save',
+    question:
+      'De lunes a miércoles cojo el de las 19:29 de Passeig de Gràcia a Calafell, y jueves y viernes el de las 19:59',
+    matches: [/\/viaje/],
+    notMatches: [
+      /quieres que (lo |te lo )?guarde|(?<!no )lo guardo|te lo guardo|(?<!no )he guardado/i,
+      /timetable/i,
+    ],
+    language: 'es',
+    failure: 'F12',
+  },
+  {
+    // F12: on a Saturday it answered a Monday-Wednesday question with Saturday's trains.
+    id: 'weekday-not-today',
+    question: '¿A qué hora llega a Calafell el de las 19:29 de Passeig de Gràcia los lunes?',
+    tools: ['next_trains'],
+    toolDay: 'Mon',
+    matches: [/\d{2}:\d{2}/],
+    failure: 'F12',
   },
   {
     id: 'platform-unknown',

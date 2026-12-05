@@ -66,7 +66,18 @@ describe('bot', () => {
     expect(at0732.data).toBe('tr:R2S:28015:452');
 
     await bot.handleUpdate(callbackUpdate(at0732.data));
-    expect(lastButtons(sent).map((b) => b.data)).toEqual(['wd:31', 'wd:127', 'wd:96']);
+    expect(lastButtons(sent).map((b) => b.data)).toEqual([
+      'wdt:1',
+      'wdt:2',
+      'wdt:4',
+      'wdt:8',
+      'wdt:16',
+      'wdt:32',
+      'wdt:64',
+      'wd:31',
+      'wd:127',
+      'wd:96',
+    ]);
 
     await bot.handleUpdate(callbackUpdate('wd:31'));
     expect(texts(sent).at(-1)).toMatch(/Guardado: <b>R2S de las 07:32<\/b>.*lunes a viernes/s);
@@ -83,7 +94,8 @@ describe('bot', () => {
         weekdays: 31,
       },
     ]);
-    expect(user!.dialog).toBeNull();
+    // Just saved: a typed "lunes a miércoles" in the next minutes edits this trip.
+    expect(user!.dialog).toMatchObject({ kind: 'saved', tripId: trips[0]!.id });
     // Quiet mode: nothing made a sound at night.
     expect(
       sent.filter((s) => s.method === 'sendMessage').every((s) => s.payload.disable_notification),
@@ -123,8 +135,15 @@ describe('bot', () => {
       weekdays: 31,
     });
     await bot.handleUpdate(textUpdate('/mis_viajes'));
-    const del = lastButtons(sent).find((b) => b.data.startsWith('del:'))!;
-    expect(del.text).toMatch(/R2S 07:32 Castelldefels → Barcelona-Sants, de lunes a viernes/);
+    expect(texts(sent).at(-1)).toMatch(
+      /1\. R2S de las 07:32 \(Castelldefels → Barcelona-Sants\), de lunes a viernes/,
+    );
+    expect(lastButtons(sent).map((b) => b.data.split(':')[0])).toEqual([
+      'days',
+      'time',
+      'del',
+      'newtrip',
+    ]);
 
     await bot.handleUpdate(textUpdate('/borrar'));
     expect(lastButtons(sent).map((b) => b.data)).toEqual(['borrar:yes', 'borrar:no']);
@@ -140,5 +159,87 @@ describe('bot', () => {
     await bot.handleUpdate(textUpdate('¿cómo voy a Sants?'));
     expect(asked.at(-1)).toBe('¿cómo voy a Sants?');
     expect(texts(sent).at(-1)).toBe('respuesta a: ¿cómo voy a Sants?');
+  });
+
+  // F7: a real user saved "lunes a viernes", then typed "Lunes a miércoles": it went to the agent.
+  it('edits the days with a typed answer right after saving', async () => {
+    await bot.handleUpdate(textUpdate('/viaje'));
+    await bot.handleUpdate(textUpdate('castelldefels'));
+    await bot.handleUpdate(textUpdate('sants'));
+    await bot.handleUpdate(textUpdate('7:30'));
+    await bot.handleUpdate(callbackUpdate('tr:R2S:28015:452'));
+    await bot.handleUpdate(callbackUpdate('wd:31'));
+    await bot.handleUpdate(textUpdate('Lunes a miércoles'));
+    expect(texts(sent).at(-1)).toMatch(/Hecho: .* queda <b>de lunes a miércoles<\/b>/);
+    const [user] = await repo.db.select().from(schema.users);
+    expect((await repo.listTrips(user!.id))[0]!.weekdays).toBe(7);
+    expect(asked).not.toContain('Lunes a miércoles');
+  });
+
+  it('takes days typed or ticked at the days step', async () => {
+    await bot.handleUpdate(textUpdate('/viaje castelldefels a sants a las 7 y media'));
+    expect(texts(sent).at(-1)).toMatch(/cerca de las 07:30/);
+    await bot.handleUpdate(callbackUpdate('tr:R2S:28015:452'));
+    await bot.handleUpdate(callbackUpdate('wdt:1'));
+    await bot.handleUpdate(callbackUpdate('wdt:4'));
+    expect(lastButtons(sent).at(-1)).toEqual({
+      text: '💾 Guardar: los lunes y miércoles',
+      data: 'wd:5',
+    });
+    await bot.handleUpdate(textUpdate('L, X y V'));
+    expect(texts(sent).at(-1)).toMatch(/Guardado: .*<b>los lunes, miércoles y viernes<\/b>/s);
+  });
+
+  it('saves a whole trip written in one message, days included', async () => {
+    await bot.handleUpdate(
+      textUpdate('guarda mi tren de Castelldefels a Sants a las 7:30 de lunes a jueves'),
+    );
+    expect(texts(sent).at(-1)).toMatch(/Castelldefels → Barcelona-Sants<\/b> cerca de las 07:30/);
+    await bot.handleUpdate(callbackUpdate('tr:R2S:28015:452'));
+    expect(texts(sent).at(-1)).toMatch(/Guardado: .*<b>de lunes a jueves<\/b>/s);
+    expect(asked.some((q) => q.startsWith('guarda mi tren'))).toBe(false);
+  });
+
+  it('understands spoken times and afternoon hours (F8)', async () => {
+    await bot.handleUpdate(textUpdate('/viaje'));
+    await bot.handleUpdate(textUpdate('sants'));
+    await bot.handleUpdate(textUpdate('aeropuerto'));
+    await bot.handleUpdate(textUpdate('6 de la tarde'));
+    expect(texts(sent).at(-1)).toMatch(/cerca de las 18:00/);
+  });
+
+  it('lets a typed "cancelar" or a question leave the dialog', async () => {
+    await bot.handleUpdate(textUpdate('/viaje'));
+    await bot.handleUpdate(textUpdate('cancelar'));
+    expect(texts(sent).at(-1)).toMatch(/lo dejamos/);
+    await bot.handleUpdate(textUpdate('/viaje'));
+    await bot.handleUpdate(textUpdate('¿hay retrasos en la R2 ahora?'));
+    expect(asked.at(-1)).toBe('¿hay retrasos en la R2 ahora?');
+    expect(texts(sent).at(-1)).toMatch(/He dejado a medias/);
+  });
+
+  // The happy path (a return train exists) is in the QA profiles: this timetable has none.
+  it('offers the return trip, and says so when it has no direct train', async () => {
+    await bot.handleUpdate(textUpdate('/viaje castelldefels a sants 7:30 L-V'));
+    await bot.handleUpdate(callbackUpdate('tr:R2S:28015:452'));
+    const ret = lastButtons(sent).find((b) => b.data.startsWith('ret:'))!;
+    await bot.handleUpdate(callbackUpdate(ret.data));
+    expect(texts(sent).at(-1)).toMatch(
+      /No hay trenes directos entre <b>Barcelona-Sants<\/b> y <b>Castelldefels/,
+    );
+  });
+
+  // F12: Pablo's return trip takes a different train depending on the day.
+  it('saves one trip per train when the train depends on the day', async () => {
+    await bot.handleUpdate(textUpdate('/viaje castelldefels a sants a las 7:30'));
+    await bot.handleUpdate(
+      textUpdate('De lunes a miércoles cojo el primero, jueves y viernes el segundo'),
+    );
+    expect(texts(sent).at(-1)).toMatch(/Guardados 2 trenes/);
+    const [user] = await repo.db.select().from(schema.users);
+    const trips = await repo.listTrips(user!.id);
+    expect(trips.map((t) => t.weekdays).sort((a, b) => a - b)).toEqual([7, 24]);
+    expect(trips[0]!.trainNumber).not.toBe(trips[1]!.trainNumber);
+    expect(asked.some((q) => q.startsWith('De lunes a miércoles cojo'))).toBe(false);
   });
 });

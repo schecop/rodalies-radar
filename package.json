@@ -17,6 +17,7 @@
     "start": "pnpm --filter @rodalies-radar/server start",
     "ask": "pnpm --filter @rodalies-radar/server ask",
     "eval": "pnpm --filter @rodalies-radar/server eval",
+    "qa": "pnpm --filter @rodalies-radar/server qa",
     "web": "pnpm --filter @rodalies-radar/web dev"
   },
   "devDependencies": {

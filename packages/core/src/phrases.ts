@@ -1,0 +1,591 @@
+/**
+ * How commuters write days, times and trips, in Spanish, Catalan and English: "de lunes a
+ * miércoles", "L, X y V", "dilluns i dimecres", "weekends", "todos menos el viernes", "7 y media",
+ * "8 menos cuarto", "6 de la tarde", "de Gavà a Sants a las 8 entre semana".
+ *
+ * Deterministic and strict on purpose: a phrase either parses to one clear answer or returns null
+ * (the bot then asks with buttons). A question that happens to mention a day ("¿hay tren el
+ * lunes?") is not a weekday answer.
+ */
+import { findStations, type StationMatch } from './stations.ts';
+import type { Network } from './network.ts';
+import { RODALIES } from './network.ts';
+import type { Station } from './static.ts';
+
+/** Lowercase, no accents, apostrophes and punctuation as spaces (keeps ':' '.' '-' for times and ranges). */
+export function normalizeText(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[’'`´]/g, ' ')
+    .replace(/[¿?¡!;"«»()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Weekdays. Bitmask: Monday = 1 … Sunday = 64 (as in Commute.weekdays).
+
+const DAY_WORDS: Record<string, number> = {};
+const addDays = (names: string[][]) =>
+  names.forEach((words, i) => words.forEach((w) => (DAY_WORDS[w] = 1 << i)));
+addDays([
+  ['lunes', 'lun', 'dilluns', 'dl', 'monday', 'mon', 'mondays'],
+  ['martes', 'mar', 'dimarts', 'dt', 'tuesday', 'tue', 'tues', 'tuesdays'],
+  ['miercoles', 'mie', 'mier', 'dimecres', 'dc', 'wednesday', 'wed', 'wednesdays'],
+  ['jueves', 'jue', 'dijous', 'dj', 'thursday', 'thu', 'thur', 'thurs', 'thursdays'],
+  ['viernes', 'vie', 'divendres', 'dv', 'friday', 'fri', 'fridays'],
+  ['sabado', 'sabados', 'sab', 'dissabte', 'dissabtes', 'ds', 'saturday', 'sat', 'saturdays'],
+  ['domingo', 'domingos', 'dom', 'diumenge', 'diumenges', 'dg', 'sunday', 'sun', 'sundays'],
+]);
+/** One-letter Spanish initials, only accepted when the whole answer is initials ("L-V", "L X V"). */
+const INITIALS: Record<string, number> = { l: 1, m: 2, x: 4, j: 8, v: 16, s: 32, d: 64 };
+
+/** Multi-word sets, longest first. */
+const DAY_SETS: [RegExp, number][] = [
+  [
+    /\b(todos los dias|cada dia|a diario|diario|diariamente|tots els dies|cada dia|every ?day|daily|all week|toda la semana|tota la setmana)\b/g,
+    127,
+  ],
+  [/\b(fines? de semana|finde|findes|caps? de setmana|weekends?)\b/g, 96],
+  [
+    /\b(entre semana|dias laborables|laborables|laborable|dias de diario|de diario|feiners|dies feiners|entre setmana|weekdays|working days|workdays)\b/g,
+    31,
+  ],
+];
+const RANGE = new Set([
+  'a',
+  'al',
+  'hasta',
+  'fins',
+  'to',
+  'through',
+  'thru',
+  'till',
+  'until',
+  '-',
+  'hacia',
+]);
+const LIST = new Set(['y', 'e', 'i', 'and', ',', '/', '+']);
+const EXCEPT = new Set(['menos', 'excepto', 'salvo', 'except', 'menys', 'excepte', 'sin', 'but']);
+/** Words that can surround a days answer without changing it. */
+const FILLER = new Set([
+  'de',
+  'del',
+  'los',
+  'las',
+  'el',
+  'la',
+  'els',
+  'les',
+  'the',
+  'on',
+  'only',
+  'just',
+  'solo',
+  'solamente',
+  'nomes',
+  'sols',
+  'tambien',
+  'tambe',
+  'also',
+  'dias',
+  'dia',
+  'dies',
+  'days',
+  'day',
+  'cada',
+  'every',
+  'todos',
+  'tots',
+  'all',
+  'en',
+  'realidad',
+  'mejor',
+  'pues',
+  'vale',
+  'ok',
+  'si',
+  'lo',
+  'cojo',
+  'agafo',
+  'voy',
+  'vaig',
+  'trabajo',
+  'treballo',
+  'curro',
+  'semana',
+  'setmana',
+  'week',
+  'from',
+  'desde',
+  'des',
+  'por',
+  'per',
+  'que',
+  'es',
+  'son',
+  'perdon',
+  'perdo',
+  'sorry',
+  'quiero',
+  'vull',
+  'cambia',
+  'cambiar',
+  'canvia',
+  'canviar',
+  'change',
+  'it',
+  'to',
+  'a',
+  'mis',
+  'meus',
+  'my',
+  'ponlo',
+  'ponme',
+  'posa',
+  'para',
+  'nada',
+  'mas',
+  'any',
+  'no',
+  'sino',
+  'nope',
+]);
+
+function dayTokens(text: string): string[] {
+  return normalizeText(text)
+    .replace(/([,/+])/g, ' $1 ')
+    .replace(/(\p{L})-(\p{L})/gu, '$1 - $2')
+    .replace(/\./g, ' ')
+    .split(' ')
+    .filter(Boolean);
+}
+
+/**
+ * The weekdays a short answer names, as a bitmask, or null when it does not clearly name days.
+ * "lunes a miércoles" → 7, "L, X y V" → 21, "todos menos el viernes" → 111, "weekends" → 96.
+ */
+export function parseWeekdays(text: string): number | null {
+  if (/\?/.test(text)) return null;
+  const norm = normalizeText(text);
+  if (!norm || norm.split(' ').length > 14) return null;
+
+  // Compact initials: "LMXJV", "L-V", "L X V", "L,X,V".
+  const compact = norm.replace(/[\s,]/g, '');
+  if (
+    /^[lmxjvsd](-[lmxjvsd])?$/.test(compact) ||
+    /^[lmxjvsd]{2,7}$/.test(compact) ||
+    /^([lmxjvsd]\s*[,y]?\s*)+$/.test(norm)
+  ) {
+    const m = /^([lmxjvsd])-([lmxjvsd])$/.exec(compact);
+    if (m) return range(INITIALS[m[1]!]!, INITIALS[m[2]!]!);
+    let mask = 0;
+    for (const ch of compact.replace(/y/g, '')) mask |= INITIALS[ch] ?? 0;
+    if (mask) return mask;
+  }
+
+  // Sets ("entre semana") become placeholder tokens.
+  let s = ` ${norm} `;
+  for (const [re, mask] of DAY_SETS) s = s.replace(re, ` #${mask} `);
+  const tokens = dayTokens(s.replace(/#(\d+)/g, 'set$1'));
+
+  let include = 0;
+  let exclude = 0;
+  let excepting = false;
+  let pendingRange: number | null = null;
+  let last: number | null = null;
+  let unknown = 0;
+  let any = false;
+  let everyWord = false;
+
+  const add = (mask: number) => {
+    any = true;
+    if (excepting) exclude |= mask;
+    else include |= mask;
+  };
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!;
+    const set = /^set(\d+)$/.exec(tok);
+    const day = set ? Number(set[1]) : DAY_WORDS[tok];
+    if (day !== undefined) {
+      if (pendingRange !== null && last !== null && !set) {
+        add(range(last, day));
+        pendingRange = null;
+      } else add(day);
+      last = set ? null : day;
+      continue;
+    }
+    if (RANGE.has(tok) && last !== null) {
+      // "lunes a viernes", but not the "a" of "a las 8".
+      const next = tokens[i + 1];
+      const after = next === 'el' || next === 'la' || next === 'los' ? tokens[i + 2] : next;
+      if (after && DAY_WORDS[after] !== undefined) {
+        // Undo the single day just added: the range replaces it.
+        if (excepting) exclude &= ~last;
+        else include &= ~last;
+        pendingRange = last;
+        continue;
+      }
+    }
+    if (EXCEPT.has(tok)) {
+      excepting = true;
+      last = null;
+      continue;
+    }
+    if (tok === 'todos' || tok === 'tots' || tok === 'all' || tok === 'every') everyWord = true;
+    if (LIST.has(tok) || FILLER.has(tok)) continue;
+    unknown++;
+  }
+  if (!any || unknown > 1) return null;
+  // "menos el viernes" alone: from a commuter's week; "todos menos el viernes": from all seven.
+  if (!include && exclude) include = everyWord ? 127 : 31;
+  const mask = include & ~exclude;
+  return mask > 0 ? mask : null;
+}
+
+/** Whether a message talks about days at all ("lunes", "entre semana", "L-V"), parsed or not. */
+export function mentionsDays(text: string): boolean {
+  const norm = ` ${normalizeText(text)} `;
+  if (DAY_SETS.some(([re]) => new RegExp(re.source).test(norm))) return true;
+  return dayTokens(norm).some((tok) => DAY_WORDS[tok] !== undefined && tok.length > 2);
+}
+
+/** Days from `a` to `b` inclusive (bits), wrapping past Sunday: viernes a lunes → V S D L. */
+function range(a: number, b: number): number {
+  let mask = 0;
+  let bit = a;
+  for (let i = 0; i < 7; i++) {
+    mask |= bit;
+    if (bit === b) break;
+    bit = bit === 64 ? 1 : bit << 1;
+  }
+  return mask;
+}
+
+const DAY_NAMES = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábados', 'domingos'];
+export const DAY_INITIALS = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
+
+/** "de lunes a viernes", "todos los días", "los lunes, miércoles y viernes", "de lunes a miércoles". */
+export function formatWeekdays(mask: number): string {
+  if (mask === 127) return 'todos los días';
+  if (mask === 96) return 'los fines de semana';
+  const days = DAY_NAMES.filter((_, i) => mask & (1 << i));
+  // A run of three or more consecutive days, also across Sunday: "de domingo a jueves".
+  const name = (i: number) => (i < 5 ? DAY_NAMES[i]! : DAY_NAMES[i]!.slice(0, -1));
+  const count = days.length;
+  for (let start = 0; start < 7 && count >= 3 && count < 7; start++) {
+    if (!(mask & (1 << start)) || mask & (1 << ((start + 6) % 7))) continue;
+    let n = 0;
+    while (n < 7 && mask & (1 << ((start + n) % 7))) n++;
+    if (n === count) return `de ${name(start)} a ${name((start + n - 1) % 7)}`;
+  }
+  if (days.length === 1) return `los ${days[0]}`;
+  return `los ${days.slice(0, -1).join(', ')} y ${days.at(-1)}`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Times of day.
+
+const NUMBER_WORDS: Record<string, number> = {
+  una: 1,
+  uno: 1,
+  dos: 2,
+  tres: 3,
+  cuatro: 4,
+  cinco: 5,
+  seis: 6,
+  siete: 7,
+  ocho: 8,
+  nueve: 9,
+  diez: 10,
+  once: 11,
+  doce: 12,
+  onze: 11,
+  dotze: 12,
+  quatre: 4,
+  cinc: 5,
+  sis: 6,
+  set: 7,
+  vuit: 8,
+  nou: 9,
+  deu: 10,
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+  eleven: 11,
+  twelve: 12,
+};
+
+/**
+ * The time of day in a short answer, in minutes after midnight, or null. Accepts "7:50", "07.50",
+ * "7h50", "750", "a las 8", "sobre las 7 y media", "8 menos cuarto", "6 de la tarde", "7pm",
+ * "19h", "las siete y cuarto". Ignores line names and train numbers ("la R2 a las 7:50" → 7:50).
+ */
+export function parseTimeOfDay(text: string): number | null {
+  let s = normalizeText(text)
+    .replace(/\b(?:r\d{1,2}[a-z]?|rg\d|rt\d|rl\d)\b/g, ' ') // line names
+    .replace(/\b\d{5,}\b/g, ' ') // train numbers
+    .replace(/\s+/g, ' ')
+    .trim();
+  s = s.replace(/(?<=^|\b(?:las|la|les|a|at|sobre|around) )(\p{L}+)(?!\p{L})/gu, (w) =>
+    NUMBER_WORDS[w] !== undefined ? String(NUMBER_WORDS[w]) : w,
+  );
+  let h: number;
+  let min = 0;
+  const hm = /\b(\d{1,2})\s*[:.h]\s*(\d{2})\b/.exec(s) ?? /^(\d{1,2}) (\d{2})$/.exec(s);
+  const compact = /^(\d{1,2})(\d{2})\s*h?$/.exec(s);
+  if (hm ?? compact) {
+    const m = (hm ?? compact)!;
+    h = Number(m[1]);
+    min = Number(m[2]);
+  } else {
+    const m = /(?<!\d)(\d{1,2})(?!\d)/.exec(s);
+    if (!m) return /\b(?:mediodia|migdia|noon)\b/.test(s) ? 12 * 60 : null;
+    h = Number(m[1]);
+    const rest = s.slice(m.index + m[0].length);
+    if (/^\s*(?:y media|i mitja|y treinta)\b/.test(rest) || /\bhalf past\b/.test(s)) min = 30;
+    else if (/^\s*(?:y cuarto|i quart)\b/.test(rest) || /\bquarter past\b/.test(s)) min = 15;
+    else if (/^\s*(?:menos cuarto|menys quart)\b/.test(rest) || /\bquarter to\b/.test(s)) {
+      h -= 1;
+      min = 45;
+    } else {
+      const less = /^\s*(?:menos|menys) (\d{1,2})\b/.exec(rest);
+      const plus = /^\s*(?:y|i) (\d{1,2})\b/.exec(rest);
+      if (less) {
+        h -= 1;
+        min = 60 - Number(less[1]);
+      } else if (plus) min = Number(plus[1]);
+    }
+  }
+  const pm = /(?<![a-z])(?:pm|p m|tarde|tarda|noche|nit|evening|afternoon|night)\b/.test(s);
+  if (pm && h < 12) h += 12;
+  if (/(?<![a-z])(?:am|a m)\b/.test(s) && h === 12) h = 0;
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
+// ---------------------------------------------------------------------------------------------
+// A whole trip in one message: "de Gavà a Sants a las 8 de lunes a viernes".
+
+export interface TripRequest {
+  /** What is left once time and days are taken out: one station, or "A a B". */
+  route: string;
+  minutes: number | null;
+  weekdays: number | null;
+}
+
+const ROUTE_SEP = /\s+(?:a|al|hasta|hacia|fins a|fins|cap a|to|-|–|—)\s+|\s*(?:->|=>|→|>)\s*/g;
+const DAY_ALTERNATIVES = [
+  ...Object.keys(DAY_WORDS).filter((w) => w.length > 2),
+  'entre semana',
+  'laborables',
+  'fines? de semana',
+  'finde',
+  'weekends?',
+  'weekdays',
+  'todos los dias',
+  'cada dia',
+  'tots els dies',
+  'feiners',
+  'caps? de setmana',
+  'every ?day',
+  'daily',
+  '[lmxjvsd] ?- ?[lmxjvsd]',
+  '[lmxjvsd](?: ?, ?[lmxjvsd])+(?: y [lmxjvsd])?',
+];
+const DAYS_SPAN = new RegExp(
+  `(?:^|\\s)((?:de |los |las |el |els |cada |solo |only |on |todos |tots )*(?:${DAY_ALTERNATIVES.join('|')})\\b.*)$`,
+);
+const TIME_SPAN =
+  /(?:^|\s)((?:a las|a la|a les|sobre las|hacia las|cap a les|at|around)?\s*\d{1,2}(?:\s*[:.h]\s*\d{2})?\s*(?:h|am|pm)?(?:\s+(?:y media|y cuarto|menos cuarto|i mitja|i quart|de la (?:manana|tarde|noche|tarda|nit)|del mati))?)(?=[\s,.]|$)/;
+
+/**
+ * Takes a trip written in one message apart: "guarda mi tren de Gavà a Sants a las 8 de lunes a
+ * viernes" → route "gava a sants", 08:00, Monday-Friday. Stations are matched by `resolveRoute`.
+ */
+export function parseTripRequest(text: string): TripRequest {
+  let s = normalizeText(text)
+    .replace(
+      /^(?:guarda(?:me)?|guardar|apunta(?:me)?|anade|desa(?:m)?|save|vigila(?:me)?|avisame|avisa(?:m)?)\b\s*/,
+      '',
+    )
+    .replace(/^(?:voy|vaig|cojo|agafo|salgo|surto|i go|i take|suelo ir|solc anar)\s+/, '')
+    .replace(
+      /^(?:mi|el meu|my)\s+(?:tren|trayecto|viaje|trajecte|train|trip|commute)\b\s*(?:es|is|habitual)?\s*/,
+      '',
+    )
+    .replace(/^(?:el|un)?\s*(?:tren|trayecto|viaje|trajecte)\b\s*/, '')
+    .trim();
+  let weekdays: number | null = null;
+  const days = DAYS_SPAN.exec(s);
+  if (days) {
+    const parsed = parseWeekdays(days[1]!);
+    if (parsed !== null) {
+      weekdays = parsed;
+      s = s.slice(0, days.index).trim();
+    }
+  }
+  let minutes: number | null = null;
+  const time = TIME_SPAN.exec(s);
+  if (time && /\d/.test(time[1]!)) {
+    const parsed = parseTimeOfDay(time[1]!);
+    if (parsed !== null) {
+      minutes = parsed;
+      s = `${s.slice(0, time.index)} ${s.slice(time.index + time[0].length)}`.trim();
+    }
+  }
+  s = s
+    .replace(/[\s,.]+$/, '')
+    .replace(/\s+(?:a las|a la|a les|sobre las|at|las|y|i|and)$/, '')
+    .replace(/^(?:de|desde|des de|from|del)\s+/, '')
+    .trim();
+  return { route: s, minutes, weekdays };
+}
+
+export interface ResolvedRoute {
+  from: string;
+  to: string;
+  fromMatches: StationMatch[];
+  toMatches: StationMatch[];
+}
+
+/**
+ * The best way to cut "castelldefels a passeig de gracia" into two station queries: every
+ * separator is tried, and the cut whose two sides match stations best wins. Null when no cut gives
+ * two plausible stations.
+ */
+export function resolveRoute(
+  stations: Iterable<Station>,
+  route: string,
+  network: Network = RODALIES,
+): ResolvedRoute | null {
+  const all = [...stations];
+  let best: (ResolvedRoute & { score: number }) | null = null;
+  for (const sep of route.matchAll(ROUTE_SEP)) {
+    const from = route.slice(0, sep.index).trim();
+    const to = route
+      .slice(sep.index + sep[0].length)
+      .trim()
+      .replace(/^(?:la|el|l)\s+/, '');
+    if (!from || !to) continue;
+    const fromMatches = findStations(all, from, 5, network);
+    const toMatches = findStations(all, to, 5, network);
+    if (!fromMatches[0] || !toMatches[0]) continue;
+    const score = fromMatches[0].score + toMatches[0].score;
+    if (!best || score > best.score) best = { from, to, fromMatches, toMatches, score };
+  }
+  if (!best || best.fromMatches[0]!.score < 0.7 || best.toMatches[0]!.score < 0.7) return null;
+  return { from: best.from, to: best.to, fromMatches: best.fromMatches, toMatches: best.toMatches };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Which train, from a list the bot showed: "el primero", "el de las 19:29", "el 25555", with days:
+// "de lunes a miércoles el primero, jueves y viernes el segundo".
+
+export interface TrainChoice {
+  /** Days for this train; null when the segment names none. */
+  weekdays: number | null;
+  /** 1-based position in the list shown ("el segundo"); -1 for "el último". */
+  ordinal?: number;
+  minutes?: number;
+  trainNumber?: string;
+}
+
+const ORDINALS: [RegExp, number][] = [
+  [/\b(?:primer[oa]?|primer|1(?:o|º|er|r)|first|1st)\b/, 1],
+  [/\b(?:segund[oa]|segon[a]?|2(?:o|º|n)|second|2nd)\b/, 2],
+  [/\b(?:tercer[oa]?|3(?:o|º|r)|third|3rd)\b/, 3],
+  [/\b(?:cuart[oa]|quart[a]?|4(?:o|º|t)|fourth|4th)\b/, 4],
+  [/\b(?:quint[oa]|cinque|5(?:o|º|e)|fifth|5th)\b/, 5],
+  [/\b(?:sext[oa]|sise|6(?:o|º|e)|sixth|6th)\b/, 6],
+  [/\b(?:ultimo|darrer[a]?|last)\b/, -1],
+];
+const CLOCK =
+  /\b(?:(?:el|la|els|the) )?(?:de |delle |of )?(?:las |les |the )?(\d{1,2})\s*[:.h]\s*(\d{2})\b/;
+const NUMBER = /\b(\d{4,6})\b/;
+
+function refOf(segment: string): { ref: Omit<TrainChoice, 'weekdays'>; rest: string } | null {
+  const clock = CLOCK.exec(segment);
+  if (clock) {
+    const minutes = Number(clock[1]) * 60 + Number(clock[2]);
+    if (Number(clock[1]) < 24 && Number(clock[2]) < 60) {
+      return { ref: { minutes }, rest: segment.replace(clock[0], ' ') };
+    }
+  }
+  const number = NUMBER.exec(segment);
+  if (number) return { ref: { trainNumber: number[1]! }, rest: segment.replace(number[0], ' ') };
+  for (const [re, ordinal] of ORDINALS) {
+    const m = re.exec(segment);
+    if (m) return { ref: { ordinal }, rest: segment.replace(m[0], ' ') };
+  }
+  return null;
+}
+
+/**
+ * The trains a commuter picks in words, each with its days, or null if the text picks none.
+ * "De lunes a miércoles cojo el primero, jueves y viernes el segundo" → [{7, 1st}, {24, 2nd}].
+ */
+export function parseTrainChoices(text: string): TrainChoice[] | null {
+  if (/\?/.test(text)) return null;
+  const norm = normalizeText(text);
+  // Commas and semicolons always separate; "y" / "i" / "and" only between two picked trains.
+  const pieces: string[] = [];
+  for (const part of norm.split(/\s*[;,]\s*|\s+(?:pero|but|però)\s+/)) {
+    let rest = part;
+    for (;;) {
+      const joins = [...rest.matchAll(/\s(?:y|i|and|e)\s/g)];
+      const cut = joins.find(
+        (j) => refOf(rest.slice(0, j.index)) && refOf(rest.slice(j.index + j[0].length)),
+      );
+      if (!cut) break;
+      pieces.push(rest.slice(0, cut.index));
+      rest = rest.slice(cut.index + cut[0].length);
+    }
+    pieces.push(rest);
+  }
+  const choices: TrainChoice[] = [];
+  for (const piece of pieces.map((p) => p.trim()).filter(Boolean)) {
+    const found = refOf(piece);
+    if (!found) {
+      // A piece with days only ("jueves y viernes") belongs to the next train named.
+      const days = parseWeekdays(piece);
+      if (days === null) return null;
+      choices.push({ weekdays: days });
+      continue;
+    }
+    const rest = found.rest
+      .replace(
+        /\b(?:cojo|agafo|take|tomo|pillo|el|la|els|les|the|de|del|tren|train|one|uno|un)\b/g,
+        ' ',
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+    const weekdays = rest ? parseWeekdays(rest) : null;
+    if (rest && weekdays === null) return null;
+    choices.push({ weekdays, ...found.ref });
+  }
+  // Merge "jueves y viernes, el segundo": days-only pieces go with the train after them.
+  const merged: TrainChoice[] = [];
+  let pendingDays: number | null = null;
+  for (const c of choices) {
+    if (c.ordinal === undefined && c.minutes === undefined && c.trainNumber === undefined) {
+      pendingDays = (pendingDays ?? 0) | (c.weekdays ?? 0);
+      continue;
+    }
+    if (pendingDays !== null && c.weekdays === null) c.weekdays = pendingDays;
+    pendingDays = null;
+    merged.push(c);
+  }
+  if (!merged.length || pendingDays !== null) return null;
+  return merged;
+}

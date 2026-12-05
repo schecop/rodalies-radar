@@ -15,6 +15,7 @@ import {
   withLive,
   type LiveDeparture,
 } from './departures.ts';
+import { weekdayBit } from './commute.ts';
 import { planJourneys } from './journeys.ts';
 import type { Network } from './network.ts';
 import type { Alert, Snapshot } from './normalize.ts';
@@ -89,6 +90,13 @@ function cityStations(ctx: ToolContext, query: unknown): Station[] | null {
     stationTokens(s.name).some((w) => words.includes(w)),
   );
   return out.length ? out : null;
+}
+
+const WEEKDAY_EN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+/** "2026-12-07 Mon": the service day a result is for (weekend timetables differ). */
+function dayLabel(at: Date): string {
+  const d = madridClock(at).date;
+  return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)} ${WEEKDAY_EN[Math.log2(weekdayBit(d))]}`;
 }
 
 /** "now", or a Madrid date ("2026-12-07") and time ("07:30") given by the model. */
@@ -296,6 +304,7 @@ const nextTrainsTool: ToolDef = {
     return {
       from: from.station.name,
       ...(to ? { to: to.name } : city ? { to: `any ${input.to} station` } : {}),
+      day: dayLabel(at),
       feed: feedStatus(ctx),
       trains: departures.map((d) =>
         departureJson(d, city && d.to ? ctx.timetable.stations.get(d.to.stopId)?.name : undefined),
@@ -348,6 +357,7 @@ const planJourney: ToolDef = {
     return {
       from: from.station.name,
       to: to.station.name,
+      day: dayLabel(at),
       feed: feedStatus(ctx),
       journeys: journeys.map((j) => {
         const legs = withLive(j.legs, ctx.snapshot, ctx.now, ctx.feedDownSince);

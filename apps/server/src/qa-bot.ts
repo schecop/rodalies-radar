@@ -1,0 +1,498 @@
+/**
+ * QA the bot as real commuters would, on the real timetable: scripted conversations (typed text
+ * and button taps) through the real bot, an in-memory Postgres and a fake Telegram. Free text that
+ * reaches the agent is stubbed (no model call, no cost); nothing leaves the machine.
+ *
+ * Run: pnpm qa            (all profiles)   ·   pnpm qa returning   (profiles whose name matches)
+ * Prints each transcript; read them like a user would.
+ */
+import { PGlite } from '@electric-sql/pglite';
+import { drizzle } from 'drizzle-orm/pglite';
+import { migrate } from 'drizzle-orm/pglite/migrator';
+import type { Transformer } from 'grammy';
+import type { Update } from 'grammy/types';
+import { createBot } from './bot/bot.ts';
+import { config } from './config.ts';
+import { MIGRATIONS_FOLDER, schema, type Db } from './db/index.ts';
+import { loadTimetable } from './gtfs.ts';
+import { Repo } from './repo.ts';
+
+type Step = string | { tap: RegExp };
+interface Profile {
+  name: string;
+  steps: Step[];
+  /** Check after the conversation: trips saved (from → to, hh:mm, weekdays mask). */
+  expect?: { trips: string[] };
+  /** Bot lines that must never appear (a wrong reading the user would see). */
+  never?: RegExp[];
+}
+
+// Wednesday 9 Dec 2026, 21:00 in Madrid.
+const NOW = new Date('2026-12-09T20:00:00Z');
+
+export const PROFILES: Profile[] = [
+  {
+    // F12: Pablo's second real chat, the return with a train that depends on the day.
+    name: 'split-days-by-ordinal',
+    steps: [
+      '/viaje',
+      'Passeig de Gràcia',
+      'Calafell',
+      '19:30',
+      'De lunes a miércoles cojo el primero, jueves y viernes el segundo',
+    ],
+    expect: {
+      trips: [
+        'Barcelona-Passeig de Gràcia → Calafell mask 7',
+        'Barcelona-Passeig de Gràcia → Calafell mask 24',
+      ],
+    },
+    never: [/agente/],
+  },
+  {
+    name: 'split-days-by-time',
+    steps: [
+      '/viaje Passeig de Gràcia a Calafell a las 19:30',
+      'De lunes a miércoles el de las 19:29, jueves y viernes el de las 19:59',
+    ],
+    expect: {
+      trips: [
+        'Barcelona-Passeig de Gràcia → Calafell R2S 25555 mask 7',
+        'Barcelona-Passeig de Gràcia → Calafell R2S 25557 mask 24',
+      ],
+    },
+    never: [/agente/],
+  },
+  {
+    name: 'pick-by-ordinal-then-days',
+    steps: ['/viaje', 'Calafell', 'Passeig de Gràcia', '7:30', 'el segundo', 'L-V'],
+    expect: { trips: ['Calafell → Barcelona-Passeig de Gràcia mask 31'] },
+  },
+  {
+    name: 'days-before-train',
+    steps: ['/viaje', 'Gavà', 'Sants', '8:00', 'de lunes a jueves', 'el de las 08:06'],
+    expect: { trips: ['Gavà → Barcelona-Sants R2S 28272 mask 15'] },
+  },
+  {
+    name: 'split-return-after-save',
+    steps: [
+      '/viaje Calafell a Passeig de Gràcia 7:30 L-V',
+      'el primero',
+      { tap: /vuelta/i },
+      '19:30',
+      'lunes a miércoles el primero y jueves y viernes el segundo',
+    ],
+    expect: {
+      trips: [
+        'Calafell → Barcelona-Passeig de Gràcia mask 31',
+        'Barcelona-Passeig de Gràcia → Calafell mask 7',
+        'Barcelona-Passeig de Gràcia → Calafell mask 24',
+      ],
+    },
+    never: [/agente/],
+  },
+  {
+    name: 'unlisted-time-pick',
+    steps: ['/viaje', 'Gavà', 'Sants', '8:00', 'el de las 8:01'],
+    expect: { trips: [] },
+    never: [/agente/],
+  },
+  {
+    name: 'pablo-days-after-save',
+    steps: [
+      '/start',
+      'Castelldefels',
+      'Passeig de Gràcia',
+      '7:37',
+      { tap: /^07:3/ },
+      { tap: /Lunes a viernes/ },
+      'Lunes a miércoles',
+    ],
+    expect: { trips: ['Castelldefels → Barcelona-Passeig de Gràcia mask 7'] },
+  },
+  {
+    name: 'days-typed-at-days-step',
+    steps: ['/viaje', 'Gavà', 'Sants', '8:00', { tap: /^0[78]:/ }, 'de lunes a jueves'],
+    expect: { trips: ['Gavà → Barcelona-Sants mask 15'] },
+  },
+  {
+    name: 'catalan-days',
+    steps: [
+      '/viaje',
+      'Mataró',
+      'Plaça de Catalunya',
+      '7:15',
+      { tap: /^07:/ },
+      'dilluns, dimecres i divendres',
+    ],
+    expect: { trips: ['Mataró → Barcelona Plaça de Catalunya mask 21'] },
+  },
+  {
+    name: 'one-shot-route',
+    steps: [
+      '/viaje',
+      'De Granollers Centre a Passeig de Gràcia a las 8',
+      { tap: /^0[78]:/ },
+      'entre semana',
+    ],
+    expect: { trips: ['Granollers Centre → Barcelona-Passeig de Gràcia mask 31'] },
+  },
+  {
+    name: 'one-shot-command-args',
+    steps: ['/viaje Sant Vicenç de Calders - Sants 6:45 L-V', { tap: /^0[67]:/ }],
+    expect: { trips: ['Sant Vicenç de Calders → Barcelona-Sants mask 31'] },
+  },
+  {
+    name: 'spoken-times',
+    steps: [
+      '/viaje',
+      'Badalona',
+      'Arc de Triomf',
+      'sobre las 7 y media',
+      { tap: /^07:/ },
+      { tap: /Lunes a viernes/ },
+    ],
+    expect: { trips: ['Badalona → Barcelona Arc de Triomf mask 31'] },
+  },
+  {
+    name: 'afternoon-time',
+    steps: [
+      '/viaje',
+      'Sants',
+      'Castelldefels',
+      '6 de la tarde',
+      { tap: /^18:/ },
+      'todos los días menos el domingo',
+    ],
+    expect: { trips: ['Barcelona-Sants → Castelldefels mask 63'] },
+  },
+  {
+    name: 'menos-cuarto',
+    steps: ['/viaje', 'Terrassa Est', 'Sants', 'a las 8 menos cuarto', { tap: /^07:/ }, 'L, X y V'],
+    expect: { trips: ['Terrassa Est → Barcelona-Sants mask 21'] },
+  },
+  {
+    name: 'train-number',
+    steps: ['/viaje', 'Castelldefels', 'Sants', '25506', { tap: /Lunes a viernes/ }],
+    expect: { trips: ['Castelldefels → Barcelona-Sants R2S 25506 mask 31'] },
+  },
+  {
+    name: 'line-in-time-answer',
+    steps: ['/viaje', 'Castelldefels', 'Sants', 'cojo la R2 a las 7:50', { tap: /^07:4/ }, 'L-V'],
+    expect: { trips: ['Castelldefels → Barcelona-Sants mask 31'] },
+    never: [/cerca de las 02:00/],
+  },
+  {
+    name: 'question-mid-dialog',
+    steps: ['/viaje', '¿hay retrasos en la R2 ahora?'],
+    expect: { trips: [] },
+    never: [/No encuentro/],
+  },
+  {
+    name: 'typed-cancel',
+    steps: ['/viaje', 'Vic', 'cancelar', 'hola'],
+    expect: { trips: [] },
+    never: [/No encuentro/],
+  },
+  {
+    name: 'airport',
+    steps: ['/viaje', 'aeropuerto', 'Passeig de Gracia', '9:00', { tap: /^09:0/ }, 'laborables'],
+    expect: { trips: ['El Prat Aeroport → Barcelona-Passeig de Gràcia mask 31'] },
+  },
+  {
+    name: 'time-change-after-save',
+    steps: [
+      '/viaje',
+      'Gavà',
+      'Sants',
+      '7:30',
+      { tap: /^07:/ },
+      { tap: /Lunes a viernes/ },
+      'mejor a las 8',
+      { tap: /^08:0/ },
+    ],
+    expect: { trips: ['Gavà → Barcelona-Sants mask 31'] },
+  },
+  {
+    name: 'toggle-days',
+    steps: [
+      '/viaje',
+      'Gavà',
+      'Sants',
+      '7:30',
+      { tap: /^07:/ },
+      { tap: /^L$/ },
+      { tap: /^X$/ },
+      { tap: /^V$/ },
+      { tap: /Guardar/ },
+    ],
+    expect: { trips: ['Gavà → Barcelona-Sants mask 21'] },
+  },
+  {
+    name: 'question-after-save',
+    steps: [
+      '/viaje',
+      'Gavà',
+      'Sants',
+      '7:30',
+      { tap: /^07:/ },
+      { tap: /Lunes a viernes/ },
+      '¿hay retrasos hoy en la R2 Sud?',
+    ],
+    expect: { trips: ['Gavà → Barcelona-Sants mask 31'] },
+    never: [/Hecho:/],
+  },
+  {
+    name: 'ambiguous-one-shot',
+    steps: ['/viaje Mollet a Sants a las 7', { tap: /Mollet/ }, { tap: /^07:/ }, 'entre semana'],
+    expect: { trips: ['/Mollet/ → Barcelona-Sants mask 31'] },
+  },
+  {
+    name: 'catalan-one-shot',
+    steps: [
+      '/viaje',
+      'Vaig de Mataró a Arc de Triomf a les 8 i quart, de dilluns a divendres',
+      { tap: /^08:/ },
+    ],
+    expect: { trips: ['Mataró → Barcelona Arc de Triomf mask 31'] },
+  },
+  {
+    name: 'english-one-shot',
+    steps: ['/viaje from Sants to Airport at 7am weekdays', { tap: /^0[67]:/ }],
+    expect: { trips: ['Barcelona-Sants → El Prat Aeroport mask 31'] },
+  },
+  {
+    name: 'typo-station',
+    steps: [
+      '/viaje',
+      'Castelldefells',
+      'Sanst',
+      '7:30',
+      { tap: /^07:/ },
+      { tap: /Lunes a viernes/ },
+    ],
+    expect: { trips: ['Castelldefels → Barcelona-Sants mask 31'] },
+  },
+  {
+    name: 'night-shift',
+    steps: ['/viaje', 'Sants', 'Castelldefels', '23:30', { tap: /^23:/ }, 'de domingo a jueves'],
+    expect: { trips: ['Barcelona-Sants → Castelldefels mask 79'] },
+  },
+  {
+    name: 'days-without-trips-goes-to-agent',
+    steps: ['de lunes a viernes'],
+    expect: { trips: [] },
+  },
+  {
+    name: 'return-trip',
+    steps: [
+      '/viaje',
+      'Castelldefels',
+      'Sants',
+      '7:30',
+      { tap: /^07:/ },
+      { tap: /Lunes a viernes/ },
+      { tap: /vuelta/i },
+      '18:15',
+      { tap: /^18:/ },
+    ],
+    expect: {
+      trips: ['Castelldefels → Barcelona-Sants mask 31', 'Barcelona-Sants → Castelldefels mask 31'],
+    },
+  },
+  {
+    name: 'save-in-free-text',
+    steps: [
+      'guarda mi tren de Vilanova i la Geltrú a Sants a las 7:10 de lunes a viernes',
+      { tap: /^07:/ },
+    ],
+    expect: { trips: ['Vilanova i la Geltrú → Barcelona-Sants mask 31'] },
+  },
+  {
+    name: 'weekend-worker-english',
+    steps: ['/viaje', 'Sabadell Centre', 'Sants', '10:00', { tap: /^(09|10):/ }, 'weekends only'],
+    expect: { trips: ['Sabadell Centre → Barcelona-Sants mask 96'] },
+  },
+  {
+    name: 'edit-days-later',
+    steps: [
+      '/viaje',
+      'Gavà',
+      'Sants',
+      '8:00',
+      { tap: /^0[78]:/ },
+      { tap: /Lunes a viernes/ },
+      'gracias',
+      '/mis_viajes',
+      { tap: /Días/ },
+      { tap: /^✅V$/ },
+      { tap: /Guardar/ },
+    ],
+    expect: { trips: ['Gavà → Barcelona-Sants mask 15'] },
+  },
+  {
+    name: 'free-text-days-no-dialog',
+    steps: [
+      '/viaje',
+      'Gavà',
+      'Sants',
+      '8:00',
+      { tap: /^0[78]:/ },
+      { tap: /Lunes a viernes/ },
+      'gracias',
+      'solo martes y jueves',
+      { tap: /Gavà/ },
+    ],
+    expect: { trips: ['Gavà → Barcelona-Sants mask 10'] },
+  },
+];
+
+interface Button {
+  text: string;
+  data: string;
+}
+
+async function run(profile: Profile, timetable: Awaited<ReturnType<typeof loadTimetable>>) {
+  const db = drizzle(new PGlite(), { schema });
+  await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+  const repo = new Repo(db as unknown as Db);
+  const out: string[] = [];
+  let buttons: Button[] = [];
+  let messageId = 100;
+  const transport: Transformer = async (_prev, method, payload) => {
+    const p = payload as Record<string, unknown>;
+    if (method === 'sendMessage' || method === 'editMessageText') {
+      const kb = (p.reply_markup as { inline_keyboard?: Button[][] } | undefined)?.inline_keyboard;
+      if (kb)
+        buttons = kb.flat().map((b) => ({
+          text: b.text,
+          data: (b as unknown as { callback_data?: string }).callback_data ?? '',
+        }));
+      const text = String(p.text).replace(/<[^>]+>/g, '');
+      out.push(
+        `  bot${method === 'editMessageText' ? ' (edit)' : ''}: ${text.replaceAll('\n', '\n       ')}`,
+      );
+      if (kb)
+        out.push(
+          `       [${kb.map((row) => row.map((b) => b.text).join(' | ')).join(']\n       [')}]`,
+        );
+    } else if (method === 'editMessageReplyMarkup') {
+      const kb = (p.reply_markup as { inline_keyboard?: Button[][] } | undefined)?.inline_keyboard;
+      if (kb?.length) {
+        buttons = kb.flat().map((b) => ({
+          text: b.text,
+          data: (b as unknown as { callback_data?: string }).callback_data ?? '',
+        }));
+        out.push(
+          `  bot (buttons): [${kb.map((row) => row.map((b) => b.text).join(' | ')).join(']\n       [')}]`,
+        );
+      }
+    }
+    const result =
+      method === 'sendMessage' || method === 'editMessageText'
+        ? { message_id: ++messageId, date: 0, chat: { id: 42, type: 'private' }, text: '' }
+        : true;
+    return { ok: true, result } as never;
+  };
+  const bot = createBot({
+    transport,
+    token: 'qa',
+    repo,
+    network: config.network,
+    timetable: () => timetable,
+    botInfo: { id: 1, is_bot: true, first_name: 'QA', username: 'qa_bot' } as never,
+    now: () => NOW,
+    ask: async ({ text }) => `🤖 [agente] «${text}»`,
+    log: (m, extra) => {
+      if (m.includes('error')) out.push(`  !! ${m} ${JSON.stringify(extra)}`);
+    },
+  });
+  await bot.init();
+  let id = 1;
+  const from = { id: 42, is_bot: false, first_name: 'QA', language_code: 'es' };
+  for (const step of profile.steps) {
+    let update: Update;
+    if (typeof step === 'string') {
+      out.push(`user: ${step}`);
+      const cmd = step.startsWith('/') ? step.split(' ')[0]!.length : 0;
+      update = {
+        update_id: id++,
+        message: {
+          message_id: id,
+          date: 0,
+          chat: { id: 42, type: 'private', first_name: 'QA' },
+          from,
+          text: step,
+          ...(cmd ? { entities: [{ type: 'bot_command', offset: 0, length: cmd }] } : {}),
+        },
+      } as Update;
+    } else {
+      const b = buttons.find((x) => step.tap.test(x.text));
+      if (!b) {
+        out.push(`user: (tap ${step.tap}) ✗ NO SUCH BUTTON`);
+        break;
+      }
+      out.push(`user: (tap «${b.text}»)`);
+      update = {
+        update_id: id++,
+        callback_query: {
+          id: String(id),
+          from,
+          chat_instance: '1',
+          data: b.data,
+          message: {
+            message_id: messageId,
+            date: 0,
+            chat: { id: 42, type: 'private', first_name: 'QA' },
+            text: '',
+          },
+        },
+      } as Update;
+    }
+    await bot.handleUpdate(update);
+  }
+  const name = (s: string) => timetable.stations.get(s)?.name ?? s;
+  const trips = await db.select().from(schema.trips);
+  const saved = trips.map(
+    (t) =>
+      `${name(t.fromStationId)} → ${name(t.toStationId)} ${t.line} ${t.trainNumber} ${String(Math.floor(t.departureMin / 60)).padStart(2, '0')}:${String(t.departureMin % 60).padStart(2, '0')} mask ${t.weekdays}`,
+  );
+  out.push(`SAVED: ${saved.join(' ; ') || '(none)'}`);
+  let ok = true;
+  if (profile.expect) {
+    out.push(`WANTED: ${profile.expect.trips.join(' ; ')}`);
+    ok =
+      saved.length === profile.expect.trips.length &&
+      profile.expect.trips.every((w) => {
+        const [route, mask] = w.split(' mask ');
+        const [from, to] = route!.split(' → ');
+        const re = (t: string) => (t.startsWith('/') ? new RegExp(t.slice(1, -1)) : null);
+        return saved.some((x) => {
+          const [sf, rest] = x.split(' → ');
+          const fromOk = re(from!)?.test(sf!) ?? sf === from;
+          const toOk = rest!.startsWith(`${to} `);
+          return fromOk && toOk && x.endsWith(` mask ${mask}`);
+        });
+      });
+  }
+  if (out.some((l) => l.includes('✗') || l.includes('!!'))) ok = false;
+  for (const bad of profile.never ?? []) {
+    if (out.some((l) => l.startsWith('  bot') && bad.test(l))) ok = false;
+  }
+  out.push(ok ? 'RESULT: PASS' : 'RESULT: FAIL');
+  return { text: out.join('\n'), ok };
+}
+
+const filter = process.argv[2];
+const timetable = await loadTimetable(config.dataDir + 'gtfs/fomento_transit.zip', config.network);
+const results: [string, boolean][] = [];
+for (const p of PROFILES.filter((p) => !filter || p.name.includes(filter))) {
+  const { text, ok } = await run(p, timetable);
+  console.log(`\n=== ${p.name} ===\n${text}`);
+  results.push([p.name, ok]);
+}
+const failed = results.filter(([, ok]) => !ok);
+console.log(
+  `\n${results.length - failed.length}/${results.length} profiles pass${failed.length ? `; failing: ${failed.map(([n]) => n).join(', ')}` : ''}`,
+);
+process.exitCode = failed.length ? 1 : 0;
