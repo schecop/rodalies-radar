@@ -172,10 +172,23 @@ export function alternativeNote(text: string, s: LineSection): string {
 const sectionLabel = (s: LineSection) =>
   `${esc(s.lines.join('/'))} · ${esc(s.aName)} ↔ ${esc(s.bName)}`;
 
-function departuresLine(to: string, list: LiveDeparture[]): string {
-  if (!list.length) return `→ ${esc(to)}: sin trenes en la próxima hora`;
-  return `→ ${esc(to)}: ${list
-    .map((d) => `${formatMadridTime(d.departsAt)} ${esc(d.trip.line)}${shortLive(d)}`)
+/** "Barcelona-Passeig de Gràcia" → "Passeig de Gràcia": the city is obvious on a short line. */
+const short = (name: string) => name.replace(/^Barcelona[- ](?=\S)/, '');
+
+/**
+ * "Passeig de Gràcia → Calafell: 21:29 ✓ · 21:59 ✓": departures from the origin. It is named because
+ * "→ Calafell: 21:29" read as the time the train reaches Calafell (Pablo, 5 Dec). The line goes
+ * on each train only when the list mixes lines.
+ */
+function departuresLine(from: string, to: string, list: LiveDeparture[]): string {
+  const head = `<b>${esc(short(from))} → ${esc(short(to))}</b>`;
+  if (!list.length) return `${head}: ninguno en la próxima hora`;
+  const mixed = new Set(list.map((d) => d.trip.line)).size > 1;
+  return `${head}: ${list
+    .map(
+      (d) =>
+        `${formatMadridTime(d.departsAt)}${mixed ? ` ${esc(d.trip.line)}` : ''}${shortLive(d)}`,
+    )
     .join(' · ')}`;
 }
 
@@ -225,8 +238,8 @@ export function renderLineCard(c: LineCardInput): string {
   for (const a of c.plannedNotices) {
     lines.push(`🚧 ${esc(clip(a.text, 320))}${alternativeNote(a.text, c)}`);
   }
-  lines.push(departuresLine(c.bName, c.there));
-  lines.push(departuresLine(c.aName, c.back));
+  lines.push(departuresLine(c.aName, c.bName, c.there));
+  lines.push(departuresLine(c.bName, c.aName, c.back));
   const updated = formatMadridTime(c.now.getTime());
   if ('downSince' in c.feed) {
     lines.push(
@@ -257,7 +270,7 @@ export function renderLineNotification(i: LineNotificationInput): string {
     case 'incident_resolved':
       return `✅ Ya no aparece la incidencia en tu tramo ${where}: «${esc(clip(i.n.text, 120))}»`;
     case 'disrupted':
-      return `🔴 <b>Tu tramo va mal ahora</b> ${where}: ${healthCounts(i.n.health)}.\n${departuresLine(i.bName, i.there.slice(0, 3))}\n${departuresLine(i.aName, i.back.slice(0, 3))}`;
+      return `🔴 <b>Tu tramo va mal ahora</b> ${where}: ${healthCounts(i.n.health)}.\n${departuresLine(i.aName, i.bName, i.there.slice(0, 3))}\n${departuresLine(i.bName, i.aName, i.back.slice(0, 3))}`;
     case 'disruption_over':
       return `✅ Tu tramo vuelve a ir casi con normalidad ${where}.`;
     case 'feed_down':

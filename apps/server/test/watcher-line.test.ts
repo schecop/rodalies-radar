@@ -106,7 +106,9 @@ describe('line watch', () => {
     await w.tick(feed({}, at('06:30')), at('06:30'));
     expect(card()?.silent).toBe(true);
     expect(card()!.html).toMatch(/R2S · Castelldefels ↔ Barcelona-Sants<\/b> · 7:00–9:00/);
-    expect(card()!.html).toMatch(/→ Barcelona-Sants: 06:32 R2S/);
+    // The origin is named: "→ Sants: 06:32" read as the arrival time (5 Dec).
+    expect(card()!.html).toContain('<b>Castelldefels → Sants</b>: 06:32');
+    expect(card()!.html).toContain('<b>Sants → Castelldefels</b>:');
 
     // 07:00: trains on time, then a live incident at Gavà → one warning with sound.
     await w.tick(feed({ trains: { 28014: {}, 28015: {} } }, at('06:59')), at('06:59'));
