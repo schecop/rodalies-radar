@@ -23,7 +23,7 @@ describe('http', () => {
       latencyMs: 300,
       error: 'boom',
     });
-    const detectedAt = new Date(Date.now() - 2000);
+    const detectedAt = new Date(Math.floor(Date.now() / 1000) * 1000 - 2000); // whole seconds: the lag is exact
     await repo.logNotification({
       userId: user.id,
       type: 'delayed',
