@@ -382,6 +382,12 @@ export interface TripRequest {
   route: string;
   minutes: number | null;
   weekdays: number | null;
+  /** "de 7 a 9", "por las mañanas", "todo el día": a line watch's time windows. */
+  windows: TimeWindow[] | 'all' | null;
+  /** 'line': "toda la línea", "sin hora fija", "a distintas horas": watch the section, not a train. */
+  mode: 'line' | null;
+  /** A line named in the message ("la R2 Sud" → "R2S"), if any. */
+  line: string | null;
 }
 
 const ROUTE_SEP = /\s+(?:a|al|hasta|hacia|fins a|fins|cap a|to|-|–|—)\s+|\s*(?:->|=>|→|>)\s*/g;
@@ -407,7 +413,7 @@ const DAYS_SPAN = new RegExp(
   `(?:^|\\s)((?:de |los |las |el |els |cada |solo |only |on |todos |tots )*(?:${DAY_ALTERNATIVES.join('|')})\\b.*)$`,
 );
 const TIME_SPAN =
-  /(?:^|\s)((?:a las|a la|a les|sobre las|hacia las|cap a les|at|around)?\s*\d{1,2}(?:\s*[:.h]\s*\d{2})?\s*(?:h|am|pm)?(?:\s+(?:y media|y cuarto|menos cuarto|i mitja|i quart|de la (?:manana|tarde|noche|tarda|nit)|del mati))?)(?=[\s,.]|$)/;
+  /(?:^|\s)((?:a las|a la|a les|sobre las|hacia las|cap a les|at|around)?\s*\d{1,2}(?:\s*[:.h]\s*\d{2})?\s*(?:h|am|pm)?(?:\s+(?:y media|y cuarto|menos cuarto|i mitja|i quart|(?:y|i|menos|menys) \d{1,2}(?!\s*[:.h]?\d)|de la (?:manana|tarde|noche|tarda|nit)|del mati))?)(?=[\s,.]|$)/;
 
 /**
  * Takes a trip written in one message apart: "guarda mi tren de Gavà a Sants a las 8 de lunes a
@@ -426,6 +432,28 @@ export function parseTripRequest(text: string): TripRequest {
     )
     .replace(/^(?:el|un)?\s*(?:tren|trayecto|viaje|trajecte)\b\s*/, '')
     .trim();
+  const line = lineMentioned(s);
+  let mode: 'line' | null =
+    LINE_MODE.test(s) ||
+    /^(?:sigue|seguir|segueix|follow|monitoriza|quiero seguir|vull seguir)\b/.test(s) ||
+    /^(?:toda |tota |the )?(?:la |el )?(?:linea|linia|line|tramo|tram)\b/.test(s)
+      ? 'line'
+      : null;
+  s = s
+    .replace(LINE_MODE_G, ' ')
+    .replace(
+      /^(?:sigue(?:me)?|seguir|segueix|follow|monitoriza(?:r)?|vigila(?:r)?|quiero seguir|vull seguir)\b\s*/,
+      '',
+    )
+    .replace(LINE_NAME_G, ' ')
+    .replace(
+      /^\s*(?:toda |tota |the )?(?:la |el |l )?(?:linea|linia|line|tramo|tram|section)\b\s*/,
+      '',
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+  const win = takeWindows(s);
+  s = win.rest;
   let weekdays: number | null = null;
   const days = DAYS_SPAN.exec(s);
   if (days) {
@@ -448,8 +476,242 @@ export function parseTripRequest(text: string): TripRequest {
     .replace(/[\s,.]+$/, '')
     .replace(/\s+(?:a las|a la|a les|sobre las|at|las|y|i|and)$/, '')
     .replace(/^(?:de|desde|des de|from|del)\s+/, '')
+    // "entre Calafell y Passeig de Gràcia" → "calafell a passeig de gracia".
+    .replace(/^(?:entre|between)\s+(.+?)\s+(?:y|i|and)\s+/, '$1 a ')
+    .replace(/[\s,.]+$/, '')
     .trim();
-  return { route: s, minutes, weekdays };
+  // A line named with no time ("la R2 Sud de Gavà a Sants"): the commuter follows the line.
+  if (line && minutes === null) mode = 'line';
+  return { route: s, minutes, weekdays, windows: win.windows, mode, line };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Language of a message (Spanish, Catalan, English), for the agent's reply. Words that only one
+// of the three uses; null when unsure (the model then decides).
+
+const LANGUAGE_WORDS: Record<'es' | 'ca' | 'en', Set<string>> = {
+  es: new Set(
+    'como cuando donde que voy hay sale salen llega llegan hoy manana proximo proxima desde hasta tengo puedo quiero ir el los esta estan va van tren trenes ahora retraso retrasos lunes martes miercoles jueves viernes sabado domingo por favor gracias hola cual cuales mi vuelta'.split(
+      ' ',
+    ),
+  ),
+  ca: new Set(
+    'com quan on vaig hi surt surten arriba arriben avui dema proper propera des fins tinc puc vull anar els aquest aquesta va van tren trens ara retard retards dilluns dimarts dimecres dijous divendres dissabte diumenge sisplau gracies hola quin quina quins meu tornada amb del dels'.split(
+      ' ',
+    ),
+  ),
+  en: new Set(
+    'how when where what is are the next from to get go train trains now late delay delays today tomorrow monday tuesday wednesday thursday friday saturday sunday please thanks hello which my back there any'.split(
+      ' ',
+    ),
+  ),
+};
+
+/**
+ * "Com vaig de Sitges a Passeig de Gràcia?" → 'ca'. Scores words that belong to one language
+ * only (shared words like "va", "tren" or "hola" count for none). Null when no language leads.
+ */
+export function detectLanguage(text: string): 'es' | 'ca' | 'en' | null {
+  const words = normalizeText(text).split(/[\s,.:]+/);
+  const score = { es: 0, ca: 0, en: 0 };
+  for (const w of words) {
+    const in_ = (['es', 'ca', 'en'] as const).filter((l) => LANGUAGE_WORDS[l].has(w));
+    if (in_.length === 1) score[in_[0]!]++;
+  }
+  const ranked = (['es', 'ca', 'en'] as const).slice().sort((a, b) => score[b] - score[a]);
+  const [top, second] = ranked;
+  return score[top!] > score[second!] ? top! : null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Line watches: "sin hora fija", "toda la R2 Sud", "de 7 a 9 y de 17 a 20", "por las mañanas".
+
+/** Minutes after midnight; `end` may pass 24:00 (1440) for late trains. */
+export interface TimeWindow {
+  start: number;
+  end: number;
+}
+
+const LINE_MODE_WORDS =
+  'toda la linea|tota la linia|the whole line|la linea entera|cualquier tren|qualsevol tren|any train|' +
+  'no siempre (?:el mismo|a la misma hora)|no sempre|sin hora fija|sin horario fijo|no tengo hora fija|' +
+  'no tinc hora fixa|sense hora fixa|a distintas horas|a diferentes horas|a horas distintas|a hores diferents|' +
+  'depende del dia|depen del dia|no fixed time|at different times|it varies|varia|varia segun|el tramo|el tram';
+const LINE_MODE = new RegExp(`\\b(?:${LINE_MODE_WORDS})\\b`);
+const LINE_MODE_G = new RegExp(`\\b(?:${LINE_MODE_WORDS})\\b`, 'g');
+
+const LINE_NAME =
+  /\b(?:la |the )?(r ?\d{1,2}|rg ?\d|rt ?\d|rl ?\d)(?: ?(n|s|nord|sud|norte|north|south))?\b/;
+const LINE_NAME_G = new RegExp(LINE_NAME.source, 'g');
+
+/** "la R2 Sud" → "R2S", "r4" → "R4", "RG1" → "RG1". Null when no line is named. */
+export function lineMentioned(text: string): string | null {
+  const m = LINE_NAME.exec(normalizeText(text));
+  if (!m) return null;
+  const base = m[1]!.replace(' ', '').toUpperCase();
+  const dir = m[2] ? (/^(?:n|nord|norte|north)$/.test(m[2]) ? 'N' : 'S') : '';
+  return base + dir;
+}
+
+/** Whether a message asks to watch the line or section rather than one train. */
+export function wantsLineWatch(text: string): boolean {
+  return LINE_MODE.test(normalizeText(text));
+}
+
+const CLOCK_RE = String.raw`\d{1,2}(?:\s*[:.h]\s*\d{2})?`;
+const RANGE_RE = new RegExp(
+  String.raw`(?:^|\s)(?:(de|desde|des de|from|entre|between)\s+)?(?:(?:las|les|the)\s+)?(${CLOCK_RE})\s*h?\s*` +
+    String.raw`(a|-|–|to|hasta|fins a|fins|y|i|and)\s*(?:(?:las|les)\s+)?(${CLOCK_RE})\s*h?` +
+    String.raw`(?:\s*(de la manana|del mati|am|de la tarde|de la tarda|de la noche|de la nit|pm))?(?=[\s,.]|$)`,
+  'g',
+);
+const NAMED_WINDOWS: [RegExp, number, number][] = [
+  [/\b(?:mananas?|mati|matins|mornings?)\b/, 6 * 60, 10 * 60],
+  [/\b(?:mediodia|migdia|midday|lunchtime)\b/, 12 * 60, 16 * 60],
+  [/\b(?:tardes?|tarda|tardes|afternoons?|evenings?)\b/, 16 * 60, 21 * 60],
+  [/\b(?:noches?|nit|nits|nights?)\b/, 21 * 60, 24 * 60],
+];
+const ALL_DAY =
+  /\b(?:todo el dia|tot el dia|all day|a cualquier hora|cualquier hora|a qualsevol hora|qualsevol hora|any ?time|todo el rato|a todas horas)\b/;
+
+function clockOf(s: string): number | null {
+  const m = /^(\d{1,2})(?:\s*[:.h]\s*(\d{2}))?$/.exec(s.trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2] ?? 0);
+  return h <= 24 && min <= 59 ? h * 60 + min : null;
+}
+
+/** Sorted, merged, sane windows (each at least 30 minutes, ending by 26:00). */
+function tidy(windows: TimeWindow[]): TimeWindow[] {
+  const out: TimeWindow[] = [];
+  for (const w of [...windows].sort((a, b) => a.start - b.start)) {
+    const last = out.at(-1);
+    if (last && w.start <= last.end) last.end = Math.max(last.end, w.end);
+    else out.push({ ...w });
+  }
+  return out;
+}
+
+/** Takes the time-window phrases out of a normalised text. */
+function takeWindows(s: string): { windows: TimeWindow[] | 'all' | null; rest: string } {
+  if (ALL_DAY.test(s))
+    return { windows: 'all', rest: s.replace(ALL_DAY, ' ').replace(/\s+/g, ' ').trim() };
+  const windows: TimeWindow[] = [];
+  let rest = s.replace(
+    RANGE_RE,
+    (whole, pre?: string, a?: string, sep?: string, b?: string, suffix?: string) => {
+      // "a las 8 y 20" is a time; "entre las 8 y las 9" is a window.
+      if (/^(?:y|i|and)$/.test(sep ?? '') && !/^(?:entre|between)$/.test(pre ?? '')) return whole;
+      let start = clockOf(a ?? '');
+      let end = clockOf(b ?? '');
+      if (start === null || end === null) return whole;
+      const pm = suffix && /tarde|tarda|noche|nit|pm/.test(suffix);
+      if (pm && start < 12 * 60) start += 12 * 60;
+      if (pm && end < 12 * 60) end += 12 * 60;
+      // "de 5 a 8" in the evening is rare; "de 7 a 9" and "de 17 a 20" are the norm. "de 11 a 1": past midnight.
+      if (end <= start && end + 12 * 60 > start) end += 12 * 60;
+      if (end <= start || end - start < 15 || end > 26 * 60) return whole;
+      windows.push({ start, end });
+      return ' ';
+    },
+  );
+  // Named parts of the day, but not "las 6 de la tarde" (a time) — that one stays for parseTimeOfDay.
+  const withoutTimes = rest.replace(
+    /\d{1,2}(?:\s*[:.h]\s*\d{2})?\s*(?:h\s*)?(?:de la|del|in the)\s+\p{L}+/gu,
+    ' ',
+  );
+  for (const [re, start, end] of NAMED_WINDOWS) {
+    if (re.test(withoutTimes)) {
+      windows.push({ start, end });
+      rest = rest.replace(
+        new RegExp(
+          String.raw`(?:(?:por|per|in|a|en)\s+)?(?:(?:la|las|les|el|els|the)\s+)?${re.source}`,
+          'g',
+        ),
+        ' ',
+      );
+    }
+  }
+  rest = rest.replace(/\s+/g, ' ').trim();
+  return { windows: windows.length ? tidy(windows) : null, rest };
+}
+
+const WINDOW_FILLER = new Set([
+  'y',
+  'i',
+  'and',
+  'e',
+  ',',
+  'de',
+  'del',
+  'por',
+  'per',
+  'la',
+  'las',
+  'les',
+  'el',
+  'els',
+  'en',
+  'a',
+  'solo',
+  'normalmente',
+  'normalment',
+  'suelo',
+  'sobre',
+  'in',
+  'the',
+  'on',
+  'only',
+  'usually',
+  'tambien',
+  'tambe',
+  'also',
+  'mas',
+  'o',
+  'menos',
+  'or',
+  'entre',
+  'semana',
+  'cojo',
+  'agafo',
+  'viajo',
+  'viatjo',
+  'voy',
+  'vaig',
+  'travel',
+  'go',
+  'lo',
+  'el',
+  'tren',
+  'pues',
+  'bueno',
+  'vale',
+  'si',
+  'yes',
+]);
+
+/**
+ * The time windows in a short answer: "de 7 a 9", "7-9 y 17-20", "entre las 7 y las 9", "por las
+ * mañanas", "mañana y tarde", "todo el día" ('all'). Null when the answer is not clearly windows.
+ */
+export function parseTimeWindows(text: string): TimeWindow[] | 'all' | null {
+  if (/\?/.test(text)) return null;
+  const s = normalizeText(text).replace(/,/g, ' , ');
+  if (s.split(' ').length > 16) return null;
+  const { windows, rest } = takeWindows(s);
+  if (!windows) return null;
+  const unknown = rest.split(' ').filter((w) => w && !WINDOW_FILLER.has(w));
+  return unknown.length <= 1 ? windows : null;
+}
+
+const hhmm = (min: number) => `${Math.floor(min / 60) % 24}:${String(min % 60).padStart(2, '0')}`;
+
+/** "de 6:00 a 10:00 y de 16:00 a 21:00", or "todo el día" for null. */
+export function formatWindows(windows: TimeWindow[] | null): string {
+  if (!windows || windows.length === 0) return 'todo el día';
+  const parts = windows.map((w) => `de ${hhmm(w.start)} a ${hhmm(w.end)}`);
+  return parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(', ')} y ${parts.at(-1)}`;
 }
 
 export interface ResolvedRoute {

@@ -8,6 +8,7 @@
  */
 import {
   AGENT_TOOLS,
+  detectLanguage,
   formatMinutes,
   madridClock,
   resolveStation,
@@ -195,7 +196,7 @@ export class Agent {
       past && now.getTime() - past.at < this.config.historyTtlMs ? [...past.messages] : [];
     messages.push({
       role: 'user',
-      content: [{ type: 'text', text: `${clockLine(now)}\n${text}` }],
+      content: [{ type: 'text', text: `${clockLine(now, text)}\n${text}` }],
     });
     const firstNew = messages.length - 1;
 
@@ -328,7 +329,7 @@ export class Agent {
         ...messages.slice(0, firstNew),
         {
           role: 'user' as const,
-          content: [{ type: 'text' as const, text: `${clockLine(now)}\n${text}` }],
+          content: [{ type: 'text' as const, text: `${clockLine(now, text)}\n${text}` }],
         },
         { role: 'assistant' as const, content: [{ type: 'text' as const, text: finalText }] },
       ].slice(-2 * this.config.historyExchanges);
@@ -356,14 +357,27 @@ export class Agent {
   private async myTrips(user: User, tt: Timetable): Promise<SavedTripInfo[]> {
     const name = (id: string) => tt.stations.get(id)?.name ?? id;
     const days: Record<number, string> = { 31: 'Mon-Fri', 127: 'every day', 96: 'weekends' };
-    return (await this.deps.repo.listTrips(user.id)).map((t) => ({
-      from: name(t.fromStationId),
-      to: name(t.toStationId),
-      line: t.line,
-      trainNumber: t.trainNumber,
-      departure: formatMinutes(t.departureMin),
-      days: days[t.weekdays] ?? `mask ${t.weekdays}`,
-    }));
+    const hhmm = (m: number) => formatMinutes(m % 1440);
+    return (await this.deps.repo.listTrips(user.id)).map((t) => {
+      const base = {
+        from: name(t.fromStationId),
+        to: name(t.toStationId),
+        line: t.line,
+        days: days[t.weekdays] ?? `mask ${t.weekdays}`,
+      };
+      if (t.kind === 'line' || t.trainNumber === null || t.departureMin === null) {
+        const hours = t.windows?.length
+          ? t.windows.map((w) => `${hhmm(w.start)}-${hhmm(w.end)}`).join(', ')
+          : 'all day';
+        return { kind: 'line' as const, ...base, hours };
+      }
+      return {
+        kind: 'train' as const,
+        ...base,
+        trainNumber: t.trainNumber,
+        departure: formatMinutes(t.departureMin),
+      };
+    });
   }
 
   private async record(user: User, a: AgentAnswer, error?: string): Promise<void> {
@@ -418,15 +432,21 @@ function setTraceAttrs(span: Span, pseudonym: string) {
 }
 
 /**
- * "[2026-12-07 Mon 07:25 Europe/Madrid]": per message, so the system prompt stays cacheable.
- * No words in any language: a Spanish prefix made the model answer English questions in Spanish.
+ * "[2026-12-07 Mon 07:25 Europe/Madrid · user language: Catalan]": per message, so the system prompt
+ * stays cacheable. English only: a Spanish prefix made the model answer English questions in
+ * Spanish (F3).
  */
-export function clockLine(now: Date): string {
+export function clockLine(now: Date, text = ''): string {
   const { date, seconds } = madridClock(now);
   const iso = `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}`;
   const weekday = WEEKDAYS[new Date(`${iso}T12:00:00Z`).getUTCDay()];
-  return `[${iso} ${weekday} ${formatMinutes(Math.floor(seconds / 60))} Europe/Madrid]`;
+  // The language, when the words make it clear: short Catalan questions got Spanish answers.
+  const lang = detectLanguage(text);
+  const hint = lang ? ` · user language: ${LANGUAGE_NAMES[lang]}` : '';
+  return `[${iso} ${weekday} ${formatMinutes(Math.floor(seconds / 60))} Europe/Madrid${hint}]`;
 }
+
+const LANGUAGE_NAMES = { es: 'Spanish', ca: 'Catalan', en: 'English' } as const;
 
 /** The model writes plain text with **bold**; Telegram gets escaped HTML. */
 export function toTelegramHtml(text: string): string {

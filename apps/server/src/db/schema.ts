@@ -48,6 +48,11 @@ export const trips = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
+    /**
+     * 'train': one usual train (live card + delay warnings). 'line': a section of a line the user
+     * rides at varying times, in both directions (incidents, disruption, feed outages).
+     */
+    kind: text('kind').$type<'train' | 'line'>().notNull().default('train'),
     fromStationId: text('from_station_id').notNull(),
     toStationId: text('to_station_id').notNull(),
     /**
@@ -56,9 +61,11 @@ export const trips = pgTable(
      * departure on the same section is watched instead, and the card says so.
      */
     line: text('line').notNull(),
-    trainNumber: text('train_number').notNull(),
+    trainNumber: text('train_number'),
     /** Usual departure from the origin, minutes after local midnight (07:50 → 470). */
-    departureMin: smallint('departure_min').notNull(),
+    departureMin: smallint('departure_min'),
+    /** Line watches only: when the user travels, minutes after midnight. Null = all day. */
+    windows: jsonb('windows').$type<{ start: number; end: number }[]>(),
     /** Bitmask, Monday = 1 … Sunday = 64. Weekdays = 31. */
     weekdays: smallint('weekdays').notNull().default(31),
     /** Start watching this many minutes before departure. */

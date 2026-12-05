@@ -22,6 +22,13 @@
       "when": 1796431619268,
       "tag": "0002_agent_turns",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796488620689,
+      "tag": "0003_line_watches",
+      "breakpoints": true
     }
   ]
 }

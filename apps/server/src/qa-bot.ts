@@ -31,6 +31,95 @@ interface Profile {
 const NOW = new Date('2026-12-09T20:00:00Z');
 
 export const PROFILES: Profile[] = [
+  // ── Line watches: commuters who ride a section every day at varying times ──────────────────
+  {
+    // Pablo's case: R2 Sud Calafell ↔ Passeig de Gràcia, no fixed train.
+    name: 'line-no-fixed-time',
+    steps: [
+      '/viaje',
+      'Calafell',
+      'Passeig de Gràcia',
+      { tap: /distintas horas/ },
+      { tap: /Mañana y tarde/ },
+      { tap: /Lunes a viernes/ },
+    ],
+    expect: { trips: ['Calafell → Barcelona-Passeig de Gràcia LINE mask 31'] },
+    never: [/agente/],
+  },
+  {
+    name: 'line-one-message',
+    steps: ['/viaje de Calafell a Passeig de Gràcia, sin hora fija, de 7 a 9 y de 18 a 20, L-V'],
+    expect: { trips: ['Calafell → Barcelona-Passeig de Gràcia LINE mask 31'] },
+    never: [/agente/, /A qué horas/],
+  },
+  {
+    name: 'line-typed-steps',
+    steps: [
+      '/viaje',
+      'Gavà',
+      'Sants',
+      'depende del día',
+      'entre las 7 y las 10',
+      'todos los días menos el domingo',
+    ],
+    expect: { trips: ['Gavà → Barcelona-Sants LINE mask 63'] },
+    never: [/agente/],
+  },
+  {
+    name: 'line-free-text-follow',
+    steps: ['quiero seguir la R2 Sud entre Castelldefels y Sants por las mañanas', 'entre semana'],
+    expect: { trips: ['Castelldefels → Barcelona-Sants LINE mask 31'] },
+    never: [/agente/],
+  },
+  {
+    name: 'line-name-only',
+    steps: ['/viaje la R4', 'de Terrassa Est a Sants', 'todo el día', 'L-V'],
+    expect: { trips: ['/Terrassa/ → Barcelona-Sants LINE mask 31'] },
+    never: [/agente/],
+  },
+  {
+    name: 'line-catalan',
+    steps: [
+      '/viaje de Mataró a Plaça de Catalunya',
+      'a hores diferents',
+      'per la tarda',
+      'de dilluns a divendres',
+    ],
+    expect: { trips: ['Mataró → Barcelona Plaça de Catalunya LINE mask 31'] },
+    never: [/agente/],
+  },
+  {
+    name: 'line-english',
+    steps: ['/viaje Sitges to Passeig de Gràcia, any train, mornings and evenings, weekdays'],
+    expect: { trips: ['Sitges → Barcelona-Passeig de Gràcia LINE mask 31'] },
+    never: [/agente/],
+  },
+  {
+    name: 'line-edit-hours-after-save',
+    steps: [
+      '/viaje de Gavà a Sants a distintas horas por las mañanas L-V',
+      'mejor de 8 a 11',
+      'solo lunes y martes',
+    ],
+    expect: { trips: ['Gavà → Barcelona-Sants LINE mask 3'] },
+    never: [/agente/],
+  },
+  {
+    name: 'same-train-after-mode-question',
+    steps: ['/viaje', 'Gavà', 'Sants', 'siempre el mismo', '8:00', 'el de las 08:06', 'L-V'],
+    expect: { trips: ['Gavà → Barcelona-Sants R2S 28272 mask 31'] },
+    never: [/agente/],
+  },
+  {
+    name: 'line-no-direct-train',
+    steps: ['/viaje de Granollers Centre a Plaça de Catalunya sin hora fija'],
+    never: [/Vigilo la/],
+  },
+  {
+    name: 'line-question-at-hours',
+    steps: ['/viaje de Gavà a Sants sin hora fija', '¿hay obras este finde en la R2 Sud?'],
+    never: [/No he entendido las horas/],
+  },
   {
     // F12: Pablo's second real chat, the return with a train that depends on the day.
     name: 'split-days-by-ordinal',
@@ -455,7 +544,7 @@ async function run(profile: Profile, timetable: Awaited<ReturnType<typeof loadTi
   const trips = await db.select().from(schema.trips);
   const saved = trips.map(
     (t) =>
-      `${name(t.fromStationId)} → ${name(t.toStationId)} ${t.line} ${t.trainNumber} ${String(Math.floor(t.departureMin / 60)).padStart(2, '0')}:${String(t.departureMin % 60).padStart(2, '0')} mask ${t.weekdays}`,
+      `${name(t.fromStationId)} → ${name(t.toStationId)} ${t.kind === 'line' ? `LINE ${t.line} ${JSON.stringify(t.windows)}` : `${t.line} ${t.trainNumber} ${String(Math.floor(t.departureMin! / 60)).padStart(2, '0')}:${String(t.departureMin! % 60).padStart(2, '0')}`} mask ${t.weekdays}`,
   );
   out.push(`SAVED: ${saved.join(' ; ') || '(none)'}`);
   let ok = true;

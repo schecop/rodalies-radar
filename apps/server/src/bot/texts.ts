@@ -12,7 +12,7 @@ export const UNOFFICIAL =
 
 export const WELCOME = `👋 Hola, soy <b>Rodalies Radar</b>.
 
-Vigilo <b>tu</b> tren, no toda la red: te mando una tarjeta silenciosa antes de salir con el estado real de tu tren, y solo te aviso con sonido si pasa algo que te obligue a cambiar de plan (cancelación, retraso que crece, incidencia en tu tramo).
+Vigilo <b>tu</b> trayecto, no toda la red: tu tren de siempre o, si viajas a distintas horas, tu tramo de la línea. Solo te aviso con sonido si pasa algo que te obligue a cambiar de plan (cancelación, retrasos, incidencia en tu tramo), y antes de salir te mando una tarjeta silenciosa con el estado real.
 
 También puedes preguntarme cosas como «¿cómo voy a Sants ahora?» o «¿qué pasa en la R2?».
 
@@ -22,8 +22,8 @@ export const PRIVACY =
   '🔒 Guardo lo mínimo: tu id de Telegram (para escribirte) y los trayectos que me des. Nada de nombres ni ubicación. Las preguntas libres las responde un modelo de IA (Anthropic) y se registran sin tu nombre para mejorar el bot. /borrar lo elimina todo cuando quieras.';
 
 export const HELP = `<b>Qué puedo hacer</b>
-/viaje — guardar un trayecto habitual
-/mis_viajes — ver o quitar tus trayectos
+/viaje — guardar un trayecto habitual: tu tren de siempre, o tu tramo de la línea si vas a distintas horas
+/mis_viajes — ver, cambiar o quitar tus trayectos
 /borrar — borrar todos tus datos
 /ayuda — esto
 
@@ -32,7 +32,40 @@ O escríbeme sin comando: «próximos trenes de Castelldefels a Sants», «¿có
 ${UNOFFICIAL}`;
 
 export const ASK_FROM =
-  '🚉 ¿Desde qué estación sales? (por ejemplo: «Castelldefels»)\n\nTambién puedes darme el trayecto entero: «de Gavà a Sants a las 7:50, de lunes a jueves».';
+  '🚉 ¿Desde qué estación sales? (por ejemplo: «Castelldefels»)\n\nTambién puedes darme el trayecto entero: «de Gavà a Sants a las 7:50, de lunes a jueves», o «de Gavà a Sants, sin hora fija, mañanas y tardes».';
+export const askMode = (from: string, to: string) =>
+  `<b>${esc(from)} ↔ ${esc(to)}</b>. ¿Cómo lo coges?
+
+〰️ <b>A distintas horas</b>: vigilo el tramo en los dos sentidos y te aviso de incidencias, de si va mal o de si Renfe deja de dar datos.
+🚆 <b>Siempre el mismo tren</b>: además te mando una tarjeta antes de salir con el estado de tu tren.`;
+export const clarifyMode =
+  'Toca una opción, o escríbelo: «a distintas horas» o la hora de tu tren («7:50»). (/cancelar para dejarlo)';
+export const askWindow = (from: string, to: string) =>
+  `〰️ <b>${esc(from)} ↔ ${esc(to)}</b>. ¿A qué horas sueles viajar? Te aviso desde media hora antes.
+Toca una opción o escríbelo: «de 7 a 9 y de 17 a 20», «por las mañanas».`;
+export const badWindow =
+  'No he entendido las horas. Escríbelas así: «de 7 a 9», «de 7 a 9 y de 17 a 20», «por las tardes» o «todo el día». (/cancelar para dejarlo)';
+export const askLineDays =
+  '📅 ¿Qué días? Toca los días y «Guardar», o escríbelo: «de lunes a viernes», «todos menos el domingo».';
+export const askSectionForLine = (line: string) =>
+  `¿Entre qué estaciones coges la ${esc(line)}? Por ejemplo: «de Gavà a Sants». Vigilo tu tramo, no la línea entera, para no avisarte de lo que no te afecta.`;
+export const lineSaved = (
+  lines: string,
+  from: string,
+  to: string,
+  windows: string,
+  weekdays: number,
+) =>
+  `✅ Vigilo la <b>${esc(lines)}</b> entre <b>${esc(from)} y ${esc(to)}</b> (en los dos sentidos), <b>${windows}</b>, <b>${formatWeekdays(weekdays)}</b>.
+
+Te avisaré con sonido si hay una incidencia en tu tramo, si los trenes van mal (retrasos de 10 min o más, cancelaciones) o si Renfe deja de dar datos en tiempo real.${windows === 'todo el día' ? '' : ' Media hora antes de cada franja te mando una tarjeta silenciosa con el estado del tramo y los próximos trenes.'}
+
+¿Algo no cuadra? Escríbeme los días («solo lunes y martes») o las horas («de 8 a 10») y lo cambio.`;
+export const windowsUpdated = (trip: string, windows: string) =>
+  `✏️ Hecho: el ${trip.replace(/, .*$/, '')} queda <b>${windows}</b>.`;
+/** "tramo R2S · Calafell ↔ Passeig de Gràcia, de 7:00 a 9:00" */
+export const lineLabel = (lines: string, from: string, to: string, windows: string) =>
+  `tramo ${esc(lines)} · ${esc(from)} ↔ ${esc(to)}, ${windows}`;
 export const askTo = (from: string) => `Desde <b>${esc(from)}</b>. ¿A qué estación vas?`;
 export const askTime = (from: string, to: string) =>
   `<b>${esc(from)} → ${esc(to)}</b>. ¿A qué hora sueles salir? (por ejemplo: «7:50», «7 y media», «6 de la tarde»)`;
@@ -103,7 +136,7 @@ export const tripsHeader = (lines: string[]) =>
   `<b>Tus trayectos</b>
 ${lines.join('\n')}
 
-Toca un botón para cambiar los días (📅), la hora (🕐) o quitarlo (🗑️).`;
+Toca un botón para cambiar los días (📅), la hora o las horas (🕐), o quitarlo (🗑️).`;
 export const tripDeleted = '🗑️ Trayecto quitado.';
 export const confirmDelete =
   '⚠️ Esto borra tu cuenta, tus trayectos y el historial de avisos. No se puede deshacer. ¿Seguro?';

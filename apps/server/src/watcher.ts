@@ -7,6 +7,12 @@
  * and its last text, so a restart neither repeats warnings nor re-sends cards.
  */
 import {
+  activeLineWindow,
+  decideLineNotifications,
+  EMPTY_LINE_WATCH_STATE,
+  lineScope,
+  sectionHealth,
+  type LineWatchState,
   activeWatch,
   alertAffectsTrip,
   classifyAlert,
@@ -26,8 +32,18 @@ import {
   type WarningPolicy,
   type WatchState,
 } from '@rodalies-radar/core';
-import { renderCard, renderNotification } from './bot/cards.ts';
-import type { Repo, Trip } from './repo.ts';
+import {
+  renderCard,
+  renderLineCard,
+  renderLineNotification,
+  renderNotification,
+} from './bot/cards.ts';
+import type { LineWatch, Repo, TrainTrip } from './repo.ts';
+
+type Owner = { telegramId: number; pseudonym: string };
+
+/** The same incident is sent once per user within this time, whichever trip or watch it hits. */
+const SAME_ALERT_MS = 3 * 3600_000;
 
 /** How the watcher talks to Telegram (the bot API in the app, a fake in tests). */
 export interface Sender {
@@ -35,6 +51,11 @@ export interface Sender {
   send(chatId: number, html: string, opts: { silent: boolean }): Promise<number>;
   /** Throws if the message is gone; the watcher then sends a new card. */
   edit(chatId: number, messageId: number, html: string): Promise<void>;
+}
+
+interface StoredLineWatch {
+  policy: LineWatchState;
+  cardText: string | null;
 }
 
 interface StoredWatch {
@@ -72,6 +93,7 @@ export interface WatcherDeps {
 
 export class Watcher {
   private scopes = new Map<string, TripScope>();
+  private lineScopes = new Map<string, TripScope>();
   private readonly log: NonNullable<WatcherDeps['log']>;
 
   constructor(private readonly deps: WatcherDeps) {
@@ -88,6 +110,30 @@ export class Watcher {
   /** Call when the timetable is replaced (nightly refresh). */
   timetableChanged(): void {
     this.scopes.clear();
+    this.lineScopes.clear();
+  }
+
+  private lineScopeOf(a: string, b: string): TripScope {
+    const key = `${a}|${b}`;
+    let s = this.lineScopes.get(key);
+    if (!s) this.lineScopes.set(key, (s = lineScope(this.deps.timetable(), a, b)));
+    return s;
+  }
+
+  /** Skip an incident (or its end) this user already got from another trip or watch. */
+  private async alreadyTold(
+    userId: string,
+    n: { type: string; alert?: { id: string }; alertId?: string },
+    now: Date,
+  ): Promise<boolean> {
+    if (n.type !== 'incident' && n.type !== 'incident_resolved') return false;
+    const alertId = n.type === 'incident' ? n.alert!.id : n.alertId!;
+    return this.deps.repo.userNotifiedAlert(
+      userId,
+      n.type,
+      alertId,
+      new Date(now.getTime() - SAME_ALERT_MS),
+    );
   }
 
   /**
@@ -111,11 +157,20 @@ export class Watcher {
         this.log('watch failed', { trip: trip.id, error: String(error) });
       }
     }
+    for (const watch of await this.deps.repo.activeLineWatches()) {
+      try {
+        const r = await this.watchLine(watch, feed, now, detectedAt);
+        cards += r.card ? 1 : 0;
+        notifications += r.notifications;
+      } catch (error) {
+        this.log('line watch failed', { trip: watch.id, error: String(error) });
+      }
+    }
     return { cards, notifications };
   }
 
   private async watchTrip(
-    trip: Trip & { telegramId: number; pseudonym: string },
+    trip: TrainTrip & { telegramId: number; pseudonym: string },
     feed: FeedView,
     now: Date,
     detectedAt: Date,
@@ -233,6 +288,7 @@ export class Watcher {
     }
 
     for (const n of toSend) {
+      if (await this.alreadyTold(trip.userId, n, now)) continue;
       const text = renderNotification({ n, train: train!, fromName, toName, next, usual });
       await this.deps.sender.send(trip.telegramId, text, { silent: this.deps.quiet ?? false });
       const sentAt = new Date();
@@ -274,5 +330,145 @@ export class Watcher {
       cardMessageId,
     });
     return { card: cardSent, notifications: toSend.length };
+  }
+
+  /**
+   * A line watch: during its windows (from 30 min before), warn about live incidents on the
+   * section, a section running badly, and Renfe's feed going down. With windows, a silent status
+   * card is kept up to date like the train card; all-day watches only warn.
+   */
+  private async watchLine(
+    watch: LineWatch & Owner,
+    feed: FeedView,
+    now: Date,
+    detectedAt: Date,
+  ): Promise<{ card: boolean; notifications: number }> {
+    const win = activeLineWindow(watch, now);
+    if (!win) return { card: false, notifications: 0 };
+    const tt = this.deps.timetable();
+    const a = watch.fromStationId;
+    const b = watch.toStationId;
+    const scope = this.lineScopeOf(a, b);
+    if (scope.lines.length === 0) return { card: false, notifications: 0 };
+
+    const downSince = feed.downSince?.getTime() ?? null;
+    const snapshot = downSince === null ? feed.snapshot : null;
+    // Departures over the next hour, both ways, including late ones scheduled up to 30 min ago.
+    const since = new Date(now.getTime() - 30 * 60_000);
+    const hour = now.getTime() + 60 * 60_000;
+    const around = (from: string, to: string) =>
+      withLive(
+        nextTrains(tt, from, to, since, { limit: 12, horizonSec: 90 * 60 }),
+        snapshot,
+        now,
+        downSince,
+      )
+        .filter((d) => d.expectedDeparture >= now.getTime() - 60_000 && d.departsAt <= hour)
+        .sort((x, y) => x.expectedDeparture - y.expectedDeparture);
+    const there = around(a, b);
+    const back = around(b, a);
+    const health = snapshot ? sectionHealth([...there, ...back]) : null;
+
+    const stations = [...tt.stations.values()];
+    const nowSec = now.getTime() / 1000;
+    const relevant: Alert[] = snapshot
+      ? [...snapshot.alerts.values()].filter((al) =>
+          alertAffectsTrip(al, scope, stations, this.deps.network),
+        )
+      : [];
+    const liveIncidents = relevant.filter((al) => classifyAlert(al, nowSec) === 'live');
+    const plannedNotices = relevant.filter((al) => classifyAlert(al, nowSec) === 'planned');
+
+    const key = `${win.date}#${win.index}`;
+    const row = await this.deps.repo.getWatch(watch.id, key);
+    const stored: StoredLineWatch = (row?.state as StoredLineWatch | undefined) ?? {
+      policy: EMPTY_LINE_WATCH_STATE,
+      cardText: null,
+    };
+    const decision = decideLineNotifications(stored.policy, {
+      incidents: snapshot ? liveIncidents : null,
+      health,
+      feedDownSince: downSince,
+      now: now.getTime(),
+    });
+
+    const section = {
+      lines: scope.lines,
+      aName: tt.stations.get(a)?.name ?? a,
+      bName: tt.stations.get(b)?.name ?? b,
+    };
+    let cardMessageId = row?.cardMessageId ?? null;
+    let cardText = stored.cardText;
+    let cardSent = false;
+    if (watch.windows?.length) {
+      const html = renderLineCard({
+        ...section,
+        window: win.window,
+        liveIncidents,
+        plannedNotices,
+        health,
+        there: there.slice(0, 3),
+        back: back.slice(0, 3),
+        feed: feed.downSince
+          ? { downSince: feed.downSince }
+          : { timestamp: feed.snapshot?.feedTimestamp ?? null, fetchedAt: feed.fetchedAt ?? now },
+        now,
+      });
+      const meaningful = (s: string | null) => s?.replace(/\n<i>Actualizado.*<\/i>$/, '') ?? null;
+      if (cardMessageId === null) {
+        cardMessageId = await this.deps.sender.send(watch.telegramId, html, { silent: true });
+        cardSent = true;
+      } else if (meaningful(stored.cardText) !== meaningful(html)) {
+        try {
+          await this.deps.sender.edit(watch.telegramId, cardMessageId, html);
+        } catch {
+          cardMessageId = await this.deps.sender.send(watch.telegramId, html, { silent: true });
+        }
+        cardSent = true;
+      }
+      if (cardSent) cardText = html;
+    }
+
+    let sent = 0;
+    for (const n of decision.notifications) {
+      if (await this.alreadyTold(watch.userId, n, now)) continue;
+      const text = renderLineNotification({ n, ...section, there, back });
+      await this.deps.sender.send(watch.telegramId, text, { silent: this.deps.quiet ?? false });
+      const sentAt = new Date();
+      sent++;
+      await this.deps.repo.logNotification({
+        userId: watch.userId,
+        tripId: watch.id,
+        type: n.type,
+        alertId:
+          n.type === 'incident' ? n.alert.id : n.type === 'incident_resolved' ? n.alertId : null,
+        trainNumber: null,
+        detectedAt,
+        feedTimestamp: feed.snapshot?.feedTimestamp ?? null,
+        sentAt,
+      });
+      this.deps.onNotified?.({
+        pseudonym: watch.pseudonym,
+        type: `line.${n.type}`,
+        detectedAt,
+        sentAt,
+        line: scope.lines.join('/'),
+      });
+      this.log('notified', {
+        pseudonym: watch.pseudonym,
+        type: `line.${n.type}`,
+        latencyMs: sentAt.getTime() - detectedAt.getTime(),
+      });
+    }
+
+    const next: StoredLineWatch = { policy: decision.state, cardText };
+    await this.deps.repo.saveWatch({
+      tripId: watch.id,
+      serviceDate: key,
+      watchedTripId: null,
+      state: next,
+      cardMessageId,
+    });
+    return { card: cardSent, notifications: sent };
   }
 }

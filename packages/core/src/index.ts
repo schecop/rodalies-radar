@@ -11,3 +11,4 @@ export * from './timetable-diff.ts';
 export * from './commute.ts';
 export * from './tools.ts';
 export * from './phrases.ts';
+export * from './line-watch.ts';

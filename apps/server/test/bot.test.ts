@@ -57,6 +57,10 @@ describe('bot', () => {
     expect(texts(sent).at(-1)).toMatch(/Desde <b>Castelldefels<\/b>/);
 
     await bot.handleUpdate(textUpdate('sants'));
+    // One train, or the line at varying times?
+    expect(texts(sent).at(-1)).toMatch(/Castelldefels ↔ Barcelona-Sants.*Cómo lo coges/s);
+    expect(lastButtons(sent).map((b) => b.data)).toEqual(['mode:line', 'mode:train']);
+    await bot.handleUpdate(callbackUpdate('mode:train'));
     expect(texts(sent).at(-1)).toMatch(/Castelldefels → Barcelona-Sants/);
 
     await bot.handleUpdate(textUpdate('a las 7:50'));
@@ -121,6 +125,9 @@ describe('bot', () => {
     await bot.handleUpdate(textUpdate('castelldefels'));
     await bot.handleUpdate(textUpdate('sants'));
     await bot.handleUpdate(textUpdate('pronto'));
+    expect(texts(sent).at(-1)).toMatch(/a distintas horas/);
+    await bot.handleUpdate(textUpdate('siempre el mismo'));
+    await bot.handleUpdate(textUpdate('pronto'));
     expect(texts(sent).at(-1)).toMatch(/No entiendo esa hora/);
   });
 
@@ -136,7 +143,7 @@ describe('bot', () => {
     });
     await bot.handleUpdate(textUpdate('/mis_viajes'));
     expect(texts(sent).at(-1)).toMatch(
-      /1\. R2S de las 07:32 \(Castelldefels → Barcelona-Sants\), de lunes a viernes/,
+      /1\. 🚆 R2S de las 07:32 \(Castelldefels → Barcelona-Sants\), de lunes a viernes/,
     );
     expect(lastButtons(sent).map((b) => b.data.split(':')[0])).toEqual([
       'days',

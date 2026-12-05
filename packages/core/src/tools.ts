@@ -7,6 +7,7 @@
  * from one of these results; when the live feed is unavailable the result says so explicitly.
  */
 import { alertAffectsTrip, classifyAlert, tripScope } from './policy.ts';
+import { isDisrupted, lineScope, sectionHealth } from './line-watch.ts';
 import {
   formatMadridTime,
   madridClock,
@@ -24,11 +25,15 @@ import { findStations, stationTokens } from './stations.ts';
 import { compareLines } from './static.ts';
 
 export interface SavedTripInfo {
+  /** 'train': one usual train. 'line': the section in both directions, any train. */
+  kind: 'train' | 'line';
   from: string;
   to: string;
   line: string;
-  trainNumber: string;
-  departure: string;
+  trainNumber?: string;
+  departure?: string;
+  /** Line watches: when they travel ("07:00-09:00, 17:00-20:00" or "all day"). */
+  hours?: string;
   days: string;
 }
 
@@ -169,6 +174,15 @@ function alertJson(a: Alert, nowSec: number) {
 }
 
 /** Alerts on the lines and stations between two stations (any line that links them). */
+/**
+ * The alerts on a section, or an explicit "unknown" when the feed is down: an empty list would read
+ * as "no incidents" (architecture rule: never a silent fallback).
+ */
+function alertsField(ctx: ToolContext, fromId: string, toId: string | null, nowSec: number) {
+  if (!ctx.snapshot) return 'unknown: live data unavailable, incidents cannot be checked';
+  return sectionAlerts(ctx, fromId, toId).map((a) => alertJson(a, nowSec));
+}
+
 function sectionAlerts(ctx: ToolContext, fromId: string, toId: string | null): Alert[] {
   if (!ctx.snapshot) return [];
   const stations = [...ctx.timetable.stations.values()];
@@ -316,7 +330,7 @@ const nextTrainsTool: ToolDef = {
               : 'No departures in the next 3 hours.',
           }
         : {}),
-      alerts: sectionAlerts(ctx, from.station.id, to?.id ?? null).map((a) => alertJson(a, nowSec)),
+      alerts: alertsField(ctx, from.station.id, to?.id ?? null, nowSec),
     };
   },
 };
@@ -373,7 +387,7 @@ const planJourney: ToolDef = {
       ...(journeys.length === 0
         ? { note: 'No journey with at most one change in the next 3 hours. Check the alerts.' }
         : {}),
-      alerts: sectionAlerts(ctx, from.station.id, to.station.id).map((a) => alertJson(a, nowSec)),
+      alerts: alertsField(ctx, from.station.id, to.station.id, nowSec),
     };
   },
 };
@@ -423,14 +437,70 @@ const lineStatus: ToolDef = {
 const myTrips: ToolDef = {
   name: 'my_trips',
   description:
-    'The user\'s saved trips (usual trains). Use it when they say "my train", "mi tren", "el meu tren" or ask without naming stations.',
+    'The user\'s saved trips: usual trains (kind "train") and followed line sections (kind "line": both directions, any train, during "hours"). For a line section it also returns its live status now: how its trains are running, incidents on it, and the next departures each way. Use it when they say "my train", "mi tren", "mi línea", "el meu tren" or ask without naming stations.',
   inputSchema: { type: 'object', properties: {} },
   run(_input, ctx) {
-    return ctx.myTrips.length
-      ? { trips: ctx.myTrips }
-      : { trips: [], note: 'No saved trips. They can add one with /viaje.' };
+    if (!ctx.myTrips.length)
+      return { trips: [], note: 'No saved trips. They can add one with /viaje.' };
+    return { trips: ctx.myTrips.map((t) => (t.kind === 'line' ? withSectionStatus(t, ctx) : t)) };
   },
 };
+
+/** A line watch with its section's live status: the same view the warnings use. */
+function withSectionStatus(t: SavedTripInfo, ctx: ToolContext) {
+  const a = station(ctx, t.from, 'from');
+  const b = station(ctx, t.to, 'to');
+  if ('error' in a || 'error' in b) return t;
+  const nowSec = ctx.now.getTime() / 1000;
+  const next = (from: Station, to: Station) =>
+    withLive(
+      nextTrains(ctx.timetable, from.id, to.id, ctx.now, { limit: 3 }),
+      ctx.snapshot,
+      ctx.now,
+      ctx.feedDownSince,
+    ).map((d) => departureJson(d, to.name));
+  const hour = withLive(
+    [
+      ...nextTrains(ctx.timetable, a.station.id, b.station.id, ctx.now, {
+        limit: 6,
+        horizonSec: 3600,
+      }),
+      ...nextTrains(ctx.timetable, b.station.id, a.station.id, ctx.now, {
+        limit: 6,
+        horizonSec: 3600,
+      }),
+    ],
+    ctx.snapshot,
+    ctx.now,
+    ctx.feedDownSince,
+  );
+  const health = sectionHealth(hour);
+  const scope = lineScope(ctx.timetable, a.station.id, b.station.id);
+  const stations = [...ctx.timetable.stations.values()];
+  return {
+    ...t,
+    status_now: {
+      feed: feedStatus(ctx),
+      next_hour: ctx.snapshot
+        ? {
+            trains: health.trains,
+            with_live_data: health.live,
+            late_10min_or_more: health.late,
+            cancelled: health.cancelled,
+            worst_delay_min: health.worstDelayMin,
+            running_badly: isDisrupted(health),
+          }
+        : 'unknown: live data unavailable',
+      alerts: ctx.snapshot
+        ? [...ctx.snapshot.alerts.values()]
+            .filter((al) => alertAffectsTrip(al, scope, stations, ctx.network))
+            .map((al) => alertJson(al, nowSec))
+        : 'unknown: live data unavailable, incidents cannot be checked',
+      [`next_to_${b.station.name}`]: next(a.station, b.station),
+      [`next_to_${a.station.name}`]: next(b.station, a.station),
+    },
+  };
+}
 
 export const AGENT_TOOLS: ToolDef[] = [
   nextTrainsTool,

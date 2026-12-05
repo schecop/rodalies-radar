@@ -3,6 +3,9 @@
  */
 import {
   formatMadridTime,
+  isDisrupted,
+  type LineNotification,
+  type SectionHealth,
   type Alert,
   type LiveDeparture,
   type LiveState,
@@ -126,3 +129,106 @@ export function renderNotification(i: NotificationInput): string {
 }
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+// ── Line watches ────────────────────────────────────────────────────────────────────────────
+
+export interface LineSection {
+  lines: string[];
+  aName: string;
+  bName: string;
+}
+
+const sectionLabel = (s: LineSection) =>
+  `${esc(s.lines.join('/'))} · ${esc(s.aName)} ↔ ${esc(s.bName)}`;
+
+function departuresLine(to: string, list: LiveDeparture[]): string {
+  if (!list.length) return `→ ${esc(to)}: sin trenes en la próxima hora`;
+  return `→ ${esc(to)}: ${list
+    .map((d) => `${formatMadridTime(d.departsAt)} ${esc(d.trip.line)}${shortLive(d)}`)
+    .join(' · ')}`;
+}
+
+export interface LineCardInput extends LineSection {
+  window: { start: number; end: number };
+  liveIncidents: Alert[];
+  plannedNotices: Alert[];
+  health: SectionHealth | null;
+  there: LiveDeparture[];
+  back: LiveDeparture[];
+  feed: { timestamp: number | null; fetchedAt: Date } | { downSince: Date };
+  now: Date;
+}
+
+function healthText(h: SectionHealth | null, downSince: Date | null): string {
+  if (!h) {
+    return `⚠️ Tiempo real de Renfe no disponible${downSince ? ` desde las ${formatMadridTime(downSince.getTime())}` : ''}: no puedo confirmar cómo va el tramo.`;
+  }
+  if (h.live === 0) return '⏳ Aún no hay trenes con datos en vivo en tu tramo.';
+  if (isDisrupted(h)) {
+    return `🔴 <b>El tramo va mal:</b> ${healthCounts(h)}.`;
+  }
+  if (h.late || h.cancelled) return `🟡 Algún retraso: ${healthCounts(h)}.`;
+  return `✅ Trenes en hora (${h.live} con datos en vivo).`;
+}
+
+function healthCounts(h: SectionHealth): string {
+  const parts: string[] = [];
+  if (h.late)
+    parts.push(`${h.late} de ${h.live} trenes con +10 min o más (hasta +${h.worstDelayMin})`);
+  if (h.cancelled) parts.push(`${h.cancelled} cancelado${h.cancelled > 1 ? 's' : ''}`);
+  return parts.join(', ') || 'sin retrasos importantes';
+}
+
+export function renderLineCard(c: LineCardInput): string {
+  const lines: string[] = [];
+  const w = `${formatMinutesShort(c.window.start)}–${formatMinutesShort(c.window.end)}`;
+  lines.push(`〰️ <b>${sectionLabel(c)}</b> · ${w}`);
+  lines.push(healthText(c.health, 'downSince' in c.feed ? c.feed.downSince : null));
+  for (const a of c.liveIncidents)
+    lines.push(`⚠️ <b>Incidencia en tu tramo:</b> ${esc(clip(a.text, 280))}`);
+  if (c.health && c.liveIncidents.length === 0) lines.push('Sin incidencias en tu tramo ahora.');
+  for (const a of c.plannedNotices) lines.push(`🚧 ${esc(clip(a.text, 160))}`);
+  lines.push(departuresLine(c.bName, c.there));
+  lines.push(departuresLine(c.aName, c.back));
+  const updated = formatMadridTime(c.now.getTime());
+  if ('downSince' in c.feed) {
+    lines.push(
+      `<i>Actualizado ${updated} · sin datos de Renfe desde las ${formatMadridTime(c.feed.downSince.getTime())}</i>`,
+    );
+  } else {
+    const age = c.feed.timestamp
+      ? Math.max(0, Math.round(c.feed.fetchedAt.getTime() / 1000 - c.feed.timestamp))
+      : null;
+    lines.push(
+      `<i>Actualizado ${updated}${age !== null ? ` · datos de Renfe de hace ${age} s` : ''}</i>`,
+    );
+  }
+  return lines.join('\n');
+}
+
+export interface LineNotificationInput extends LineSection {
+  n: LineNotification;
+  there: LiveDeparture[];
+  back: LiveDeparture[];
+}
+
+export function renderLineNotification(i: LineNotificationInput): string {
+  const where = `(${sectionLabel(i)})`;
+  switch (i.n.type) {
+    case 'incident':
+      return `⚠️ <b>Incidencia en tu tramo</b> ${where}: ${esc(clip(i.n.alert.text, 500))}`;
+    case 'incident_resolved':
+      return `✅ Ya no aparece la incidencia en tu tramo ${where}: «${esc(clip(i.n.text, 120))}»`;
+    case 'disrupted':
+      return `🔴 <b>Tu tramo va mal ahora</b> ${where}: ${healthCounts(i.n.health)}.\n${departuresLine(i.bName, i.there.slice(0, 3))}\n${departuresLine(i.aName, i.back.slice(0, 3))}`;
+    case 'disruption_over':
+      return `✅ Tu tramo vuelve a ir casi con normalidad ${where}.`;
+    case 'feed_down':
+      return `⚠️ Renfe no envía datos en tiempo real desde las ${formatMadridTime(i.n.since)}: ahora no puedo saber si hay incidencias o retrasos en tu tramo ${where}. Te aviso cuando vuelvan.`;
+    case 'feed_back':
+      return `✅ Vuelvo a recibir los datos en tiempo real de Renfe ${where}.`;
+  }
+}
+
+const formatMinutesShort = (min: number) =>
+  `${Math.floor(min / 60) % 24}:${String(min % 60).padStart(2, '0')}`;

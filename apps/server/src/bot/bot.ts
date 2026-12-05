@@ -5,6 +5,11 @@
 import {
   DAY_INITIALS,
   findStations,
+  formatWindows,
+  lineScope,
+  parseTimeWindows,
+  wantsLineWatch,
+  type TimeWindow,
   formatMinutes,
   formatWeekdays,
   mentionsDays,
@@ -80,15 +85,24 @@ export function createBot(deps: BotDeps): Bot {
   const stations = () => deps.timetable().stations.values();
   const stationName = (id: string) => deps.timetable().stations.get(id)?.name ?? id;
   const label = (trip: Trip) =>
-    t.tripLabel(
-      trip.line,
-      trip.departureMin,
-      stationName(trip.fromStationId),
-      stationName(trip.toStationId),
-    );
+    trip.kind === 'line' || trip.departureMin === null
+      ? t.lineLabel(
+          trip.line,
+          stationName(trip.fromStationId),
+          stationName(trip.toStationId),
+          formatWindows(trip.windows),
+        )
+      : t.tripLabel(
+          trip.line,
+          trip.departureMin,
+          stationName(trip.fromStationId),
+          stationName(trip.toStationId),
+        );
   const draftOf = (d: TripDraft): TripDraft => {
     const out: TripDraft = {};
     if (d.toQuery !== undefined) out.toQuery = d.toQuery;
+    if (d.mode !== undefined) out.mode = d.mode;
+    if (d.windows !== undefined) out.windows = d.windows;
     if (d.minutes !== undefined) out.minutes = d.minutes;
     if (d.weekdays !== undefined) out.weekdays = d.weekdays;
     if (d.replaceTripId !== undefined) out.replaceTripId = d.replaceTripId;
@@ -143,9 +157,31 @@ export function createBot(deps: BotDeps): Bot {
 
   async function afterTo(ctx: Context, user: User, fromId: string, to: Station, draft: TripDraft) {
     if (to.id === fromId) return void (await ctx.reply(t.sameStation, html));
-    const scope = tripScope(deps.timetable(), fromId, to.id);
+    const line = draft.mode === 'line';
+    const scope = line
+      ? lineScope(deps.timetable(), fromId, to.id)
+      : tripScope(deps.timetable(), fromId, to.id);
     if (scope.lines.length === 0) {
       return void (await ctx.reply(t.noDirect(stationName(fromId), to.name), html));
+    }
+    if (line) return afterLineMode(ctx, user, fromId, to.id, draft);
+    // No time and no "sin hora fija": ask whether it is one train or the line at varying times.
+    if (draft.minutes === undefined && draft.mode === undefined && !draft.replaceTripId) {
+      await deps.repo.setDialog(user.id, {
+        kind: 'trip',
+        step: 'mode',
+        fromId,
+        toId: to.id,
+        ...draft,
+      });
+      const kb = new InlineKeyboard()
+        .text('〰️ A distintas horas', 'mode:line')
+        .row()
+        .text('🚆 Siempre el mismo tren', 'mode:train');
+      return void (await ctx.reply(t.askMode(stationName(fromId), to.name), {
+        ...html,
+        reply_markup: kb,
+      }));
     }
     const { minutes, ...rest } = draft;
     await deps.repo.setDialog(user.id, {
@@ -164,6 +200,142 @@ export function createBot(deps: BotDeps): Bot {
       );
     }
     await ctx.reply(t.askTime(stationName(fromId), to.name), html);
+  }
+
+  // ── Line watches: the section in both directions, at varying times ──────────────────────────
+
+  const WINDOW_PRESETS: Record<string, TimeWindow[] | null> = {
+    m: [{ start: 6 * 60, end: 10 * 60 }],
+    t: [{ start: 16 * 60, end: 21 * 60 }],
+    mt: [
+      { start: 6 * 60, end: 10 * 60 },
+      { start: 16 * 60, end: 21 * 60 },
+    ],
+    all: null,
+  };
+
+  async function afterLineMode(
+    ctx: Context,
+    user: User,
+    fromId: string,
+    toId: string,
+    draft: TripDraft,
+  ) {
+    const rest = { ...draftOf(draft), mode: 'line' as const };
+    delete rest.minutes;
+    if (draft.windows !== undefined) {
+      return afterWindows(ctx, user, fromId, toId, draft.windows, rest);
+    }
+    await deps.repo.setDialog(user.id, { kind: 'trip', step: 'window', fromId, toId, ...rest });
+    const kb = new InlineKeyboard()
+      .text('🌅 Mañanas (6–10)', 'win:m')
+      .text('🌆 Tardes (16–21)', 'win:t')
+      .row()
+      .text('Mañana y tarde', 'win:mt')
+      .text('🕐 Todo el día', 'win:all');
+    await ctx.reply(t.askWindow(stationName(fromId), stationName(toId)), {
+      ...html,
+      reply_markup: kb,
+    });
+  }
+
+  async function afterWindows(
+    ctx: Context,
+    user: User,
+    fromId: string,
+    toId: string,
+    windows: TimeWindow[] | null,
+    draft: TripDraft,
+  ) {
+    // Editing the hours of a saved line watch.
+    if (draft.replaceTripId) {
+      const trip = await deps.repo.updateTrip(user.id, draft.replaceTripId, { windows });
+      await deps.repo.setDialog(
+        user.id,
+        trip ? { kind: 'saved', tripId: trip.id, at: now().getTime() } : null,
+      );
+      if (!trip) return void (await ctx.reply(t.noTrips, html));
+      log('line watch hours changed', { pseudonym: user.pseudonym });
+      return void (await ctx.reply(t.windowsUpdated(label(trip), formatWindows(windows)), html));
+    }
+    if (draft.weekdays) return saveLine(ctx, user, fromId, toId, windows, draft.weekdays);
+    await deps.repo.setDialog(user.id, {
+      kind: 'trip',
+      step: 'lineDays',
+      fromId,
+      toId,
+      ...draftOf(draft),
+      windows,
+      selected: 0,
+    });
+    await ctx.reply(t.askLineDays, { ...html, reply_markup: daysKeyboard(0) });
+  }
+
+  async function saveLine(
+    ctx: Context,
+    user: User,
+    fromId: string,
+    toId: string,
+    windows: TimeWindow[] | null,
+    weekdays: number,
+  ) {
+    const lines = lineScope(deps.timetable(), fromId, toId).lines.join('/');
+    const trip = await deps.repo.addTrip(user.id, {
+      kind: 'line',
+      fromStationId: fromId,
+      toStationId: toId,
+      line: lines,
+      weekdays,
+      windows,
+    });
+    await deps.repo.setDialog(user.id, { kind: 'saved', tripId: trip.id, at: now().getTime() });
+    log('line watch saved', { pseudonym: user.pseudonym, lines, windows: windows?.length ?? 0 });
+    const kb = new InlineKeyboard()
+      .text('📅 Cambiar días', `days:${trip.id}`)
+      .text('🕐 Cambiar horas', `time:${trip.id}`);
+    await ctx.reply(
+      t.lineSaved(lines, stationName(fromId), stationName(toId), formatWindows(windows), weekdays),
+      { ...html, reply_markup: kb },
+    );
+  }
+
+  /** "de 7 a 9", "por las mañanas", "todo el día", or a single time ("a las 8" → 7:00-9:00). */
+  function windowsOf(
+    text: string,
+  ): { windows: TimeWindow[] | null; weekdays: number | null } | null {
+    if (/\?/.test(text)) return null;
+    const parsed = parseTimeWindows(text);
+    const req = parseTripRequest(text);
+    const windows = parsed ?? req.windows;
+    if (windows) return { windows: windows === 'all' ? null : windows, weekdays: req.weekdays };
+    const minutes = req.minutes ?? parseTimeOfDay(text);
+    if (minutes === null) return null;
+    return {
+      windows: [{ start: Math.max(0, minutes - 60), end: minutes + 60 }],
+      weekdays: req.weekdays,
+    };
+  }
+
+  async function editWindows(ctx: Context, user: User, trip: Trip) {
+    await deps.repo.setDialog(user.id, {
+      kind: 'trip',
+      step: 'window',
+      fromId: trip.fromStationId,
+      toId: trip.toStationId,
+      mode: 'line',
+      weekdays: trip.weekdays,
+      replaceTripId: trip.id,
+    });
+    const kb = new InlineKeyboard()
+      .text('🌅 Mañanas (6–10)', 'win:m')
+      .text('🌆 Tardes (16–21)', 'win:t')
+      .row()
+      .text('Mañana y tarde', 'win:mt')
+      .text('🕐 Todo el día', 'win:all');
+    await ctx.reply(t.askWindow(stationName(trip.fromStationId), stationName(trip.toStationId)), {
+      ...html,
+      reply_markup: kb,
+    });
   }
 
   /** Offers the trains near a time as buttons, and remembers them for "el segundo". */
@@ -342,7 +514,11 @@ export function createBot(deps: BotDeps): Bot {
 
   async function setDays(ctx: Context, user: User, tripId: string, weekdays: number) {
     const trip = await deps.repo.updateTrip(user.id, tripId, { weekdays });
-    await deps.repo.setDialog(user.id, null);
+    // Keep listening for a few more edits ("y mejor de 8 a 10").
+    await deps.repo.setDialog(
+      user.id,
+      trip ? { kind: 'saved', tripId: trip.id, at: now().getTime() } : null,
+    );
     if (!trip) return void (await ctx.reply(t.noTrips, html));
     log('trip days changed', { pseudonym: user.pseudonym });
     await ctx.reply(t.daysUpdated(label(trip), weekdays), html);
@@ -376,12 +552,26 @@ export function createBot(deps: BotDeps): Bot {
    * The answer to "¿desde qué estación?": one station, or the whole trip in one message ("de Gavà
    * a Sants a las 8, L-V"). Returns false when it is not about stations at all.
    */
-  async function fromStep(ctx: Context, user: User, text: string): Promise<boolean> {
+  async function fromStep(
+    ctx: Context,
+    user: User,
+    text: string,
+    base: TripDraft = {},
+  ): Promise<boolean> {
     const req = parseTripRequest(text);
-    const draft: TripDraft = {};
+    const draft: TripDraft = { ...base };
     if (req.minutes !== null) draft.minutes = req.minutes;
     if (req.weekdays !== null) draft.weekdays = req.weekdays;
+    if (req.windows !== null) draft.windows = req.windows === 'all' ? null : req.windows;
+    // Hours without a train time ("por las mañanas") mean a line watch too.
+    if (req.mode === 'line' || (req.windows !== null && req.minutes === null)) draft.mode = 'line';
     const route = resolveRoute(stations(), req.route, deps.network);
+    // "la R2 Sud" alone: which section?
+    if (!route && req.line && !req.route.trim()) {
+      await deps.repo.setDialog(user.id, { kind: 'trip', step: 'from', ...draft, mode: 'line' });
+      await ctx.reply(t.askSectionForLine(req.line), html);
+      return true;
+    }
     const query = route ? route.from : req.route || text;
     if (route) draft.toQuery = route.to;
     await deps.repo.setDialog(user.id, { kind: 'trip', step: 'from', ...draft });
@@ -446,11 +636,12 @@ export function createBot(deps: BotDeps): Bot {
     if (trips.length === 0) return void (await ctx.reply(t.noTrips, html));
     const kb = new InlineKeyboard();
     const lines = trips.map(
-      (trip, i) => `${i + 1}. ${label(trip)}, ${formatWeekdays(trip.weekdays)}`,
+      (trip, i) =>
+        `${i + 1}. ${trip.kind === 'line' ? '〰️ ' : '🚆 '}${label(trip)}, ${formatWeekdays(trip.weekdays)}`,
     );
     trips.forEach((trip, i) => {
       kb.text(`${i + 1} · 📅 Días`, `days:${trip.id}`)
-        .text(`${i + 1} · 🕐 Hora`, `time:${trip.id}`)
+        .text(`${i + 1} · 🕐 ${trip.kind === 'line' ? 'Horas' : 'Hora'}`, `time:${trip.id}`)
         .text(`${i + 1} · 🗑️ Quitar`, `del:${trip.id}`)
         .row();
     });
@@ -491,7 +682,9 @@ export function createBot(deps: BotDeps): Bot {
       const trip = await deps.repo.getTrip(user.id, a);
       if (!trip) return void (await ctx.reply(t.noTrips, html));
       await ctx.editMessageReplyMarkup().catch(() => {});
-      if (kind === 'time') return editTime(ctx, user, trip);
+      if (kind === 'time') {
+        return trip.kind === 'line' ? editWindows(ctx, user, trip) : editTime(ctx, user, trip);
+      }
       if (kind === 'ret') {
         await deps.repo.setDialog(user.id, {
           kind: 'trip',
@@ -544,8 +737,36 @@ export function createBot(deps: BotDeps): Bot {
       await ctx.editMessageReplyMarkup().catch(() => {});
       return pickedTrain(ctx, user, dialog, { line: a, trainNumber: b, departureMin: Number(c) });
     }
+    if (kind === 'mode' && dialog?.kind === 'trip' && dialog.step === 'mode') {
+      await ctx.editMessageReplyMarkup().catch(() => {});
+      const to = deps.timetable().stations.get(dialog.toId);
+      if (!to) return;
+      const draft = {
+        ...draftOf(dialog),
+        mode: a === 'line' ? ('line' as const) : ('train' as const),
+      };
+      return afterTo(ctx, user, dialog.fromId, to, draft);
+    }
+    if (
+      kind === 'win' &&
+      a &&
+      a in WINDOW_PRESETS &&
+      dialog?.kind === 'trip' &&
+      dialog.step === 'window'
+    ) {
+      await ctx.editMessageReplyMarkup().catch(() => {});
+      return afterWindows(
+        ctx,
+        user,
+        dialog.fromId,
+        dialog.toId,
+        WINDOW_PRESETS[a]!,
+        draftOf(dialog),
+      );
+    }
     const daysDialog =
-      dialog?.kind === 'days' || (dialog?.kind === 'trip' && dialog.step === 'weekdays')
+      dialog?.kind === 'days' ||
+      (dialog?.kind === 'trip' && (dialog.step === 'weekdays' || dialog.step === 'lineDays'))
         ? dialog
         : null;
     if (kind === 'wdt' && a && daysDialog) {
@@ -559,6 +780,16 @@ export function createBot(deps: BotDeps): Bot {
       if (!weekdays) return void (await ctx.reply(t.noDaysSelected, html));
       await ctx.editMessageReplyMarkup().catch(() => {});
       if (daysDialog.kind === 'days') return setDays(ctx, user, daysDialog.tripId, weekdays);
+      if (daysDialog.step === 'lineDays') {
+        return saveLine(
+          ctx,
+          user,
+          daysDialog.fromId,
+          daysDialog.toId,
+          daysDialog.windows,
+          weekdays,
+        );
+      }
       return saveTrip(ctx, user, daysDialog, weekdays);
     }
   });
@@ -579,9 +810,19 @@ export function createBot(deps: BotDeps): Bot {
     if (dialog?.kind === 'saved' || dialog?.kind === 'days') {
       const weekdays = parseWeekdays(text);
       if (weekdays !== null) return setDays(ctx, user, dialog.tripId, weekdays);
+      const saved =
+        dialog.kind === 'saved' ? await deps.repo.getTrip(user.id, dialog.tripId) : null;
+      if (saved?.kind === 'line' && !looksLikeQuestion(text)) {
+        const w = windowsOf(text);
+        if (w) {
+          return afterWindows(ctx, user, saved.fromStationId, saved.toStationId, w.windows, {
+            replaceTripId: saved.id,
+          });
+        }
+      }
       const minutes = looksLikeQuestion(text) ? null : parseTimeOfDay(text);
-      if (minutes !== null && dialog.kind === 'saved') {
-        const trip = await deps.repo.getTrip(user.id, dialog.tripId);
+      if (minutes !== null && dialog.kind === 'saved' && saved?.kind !== 'line') {
+        const trip = saved;
         if (trip) {
           return afterTime(
             ctx,
@@ -604,7 +845,7 @@ export function createBot(deps: BotDeps): Bot {
 
     if (dialog?.kind === 'trip') {
       if (dialog.step === 'from') {
-        if (await fromStep(ctx, user, text)) return;
+        if (await fromStep(ctx, user, text, draftOf(dialog))) return;
         if (looksLikeQuestion(text)) {
           await deps.repo.setDialog(user.id, null);
           return toAgent(ctx, user, text, t.leftDialog);
@@ -619,6 +860,9 @@ export function createBot(deps: BotDeps): Bot {
         const draft = draftOf(dialog);
         if (req.minutes !== null) draft.minutes = req.minutes;
         if (req.weekdays !== null) draft.weekdays = req.weekdays;
+        if (req.windows !== null) draft.windows = req.windows === 'all' ? null : req.windows;
+        if (req.mode === 'line' || (req.windows !== null && req.minutes === null))
+          draft.mode = 'line';
         await deps.repo.setDialog(user.id, { ...dialog, ...draft });
         const s = await station(ctx, req.route || text, 't');
         if (typeof s === 'object') return afterTo(ctx, user, dialog.fromId, s, draft);
@@ -682,6 +926,83 @@ export function createBot(deps: BotDeps): Bot {
         miss(user, 'time', dialog.shown ? 'no train' : 'no time');
         return void (await ctx.reply(dialog.shown ? t.clarifyTrain : t.badTime, html));
       }
+      if (dialog.step === 'mode') {
+        const to = deps.timetable().stations.get(dialog.toId);
+        if (!to) return;
+        const w = parseTimeWindows(text);
+        if (wantsLineWatch(text) || w) {
+          const draft: TripDraft = { ...draftOf(dialog), mode: 'line' };
+          if (w) draft.windows = w === 'all' ? null : w;
+          return afterTo(ctx, user, dialog.fromId, to, draft);
+        }
+        // A train number ("el 25506"): that train.
+        const choice = parseTrainChoices(text);
+        if (choice?.length === 1 && choice[0]!.trainNumber !== undefined) {
+          const timeDialog: TimeDialog = {
+            kind: 'trip',
+            step: 'time',
+            fromId: dialog.fromId,
+            toId: dialog.toId,
+            ...draftOf(dialog),
+            mode: 'train',
+          };
+          const d = trainByNumber(
+            dialog.fromId,
+            dialog.toId,
+            choice[0]!.trainNumber,
+            dialog.weekdays,
+          );
+          if (d) return pickedTrain(ctx, user, timeDialog, asPicked(d), choice[0]!.weekdays);
+        }
+        const minutes = /\?/.test(text) ? null : parseTimeOfDay(text);
+        if (minutes !== null) {
+          return afterTo(ctx, user, dialog.fromId, to, {
+            ...draftOf(dialog),
+            mode: 'train',
+            minutes,
+          });
+        }
+        if (
+          /\b(?:mismo|siempre|same|always|sempre|mateix|concreto|fijo|fixe?d?|un tren)\b/.test(
+            normalizeText(text),
+          )
+        ) {
+          return afterTo(ctx, user, dialog.fromId, to, { ...draftOf(dialog), mode: 'train' });
+        }
+        if (looksLikeQuestion(text)) {
+          await deps.repo.setDialog(user.id, null);
+          return toAgent(ctx, user, text, t.leftDialog);
+        }
+        miss(user, 'mode', 'no mode');
+        return void (await ctx.reply(t.clarifyMode, html));
+      }
+      if (dialog.step === 'window') {
+        const w = windowsOf(text);
+        if (w) {
+          const draft = draftOf(dialog);
+          if (w.weekdays !== null) draft.weekdays = w.weekdays;
+          return afterWindows(ctx, user, dialog.fromId, dialog.toId, w.windows, draft);
+        }
+        if (looksLikeQuestion(text)) {
+          await deps.repo.setDialog(user.id, null);
+          return toAgent(ctx, user, text, t.leftDialog);
+        }
+        miss(user, 'window', 'no hours');
+        return void (await ctx.reply(t.badWindow, html));
+      }
+      if (dialog.step === 'lineDays') {
+        const weekdays = parseWeekdays(text);
+        if (weekdays !== null) {
+          return saveLine(ctx, user, dialog.fromId, dialog.toId, dialog.windows, weekdays);
+        }
+        if (mentionsDays(text) && !/\?/.test(text)) {
+          miss(user, 'lineDays', 'no days');
+          return void (await ctx.reply(t.askLineDays, {
+            ...html,
+            reply_markup: daysKeyboard(dialog.selected ?? 0),
+          }));
+        }
+      }
       if (dialog.step === 'weekdays') {
         const weekdays = parseWeekdays(text);
         if (weekdays !== null) return saveTrip(ctx, user, dialog, weekdays);
@@ -725,7 +1046,7 @@ export function createBot(deps: BotDeps): Bot {
 }
 
 const SAVE_INTENT =
-  /^(?:guarda|guardar|guardame|apunta|apuntame|anade|desa|desam|save|vigila|vigilame|avisame|avisam)\b|\bmi (?:tren|trayecto) (?:es|habitual)\b/;
+  /^(?:guarda|guardar|guardame|apunta|apuntame|anade|desa|desam|save|vigila|vigilame|avisame|avisam|sigue|seguir|segueix|follow|monitoriza|quiero seguir|vull seguir)\b|\bmi (?:tren|trayecto|linea) (?:es|habitual)\b/;
 
 export const BOT_COMMANDS = [
   { command: 'viaje', description: 'Guardar un trayecto habitual' },

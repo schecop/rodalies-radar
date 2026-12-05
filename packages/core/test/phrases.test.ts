@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatWeekdays,
+  formatWindows,
+  detectLanguage,
+  lineMentioned,
+  parseTimeWindows,
   parseTimeOfDay,
   parseTripRequest,
   parseTrainChoices,
@@ -197,4 +201,151 @@ describe('parseTrainChoices', () => {
       expect(parseTrainChoices(text)).toBeNull();
     },
   );
+});
+
+describe('line watches', () => {
+  it.each([
+    ['de 7 a 9', [{ start: 420, end: 540 }]],
+    [
+      '7-9 y 17-20',
+      [
+        { start: 420, end: 540 },
+        { start: 1020, end: 1200 },
+      ],
+    ],
+    ['entre las 7 y las 9', [{ start: 420, end: 540 }]],
+    [
+      'de 7:30 a 9 y de 18 a 20:30',
+      [
+        { start: 450, end: 540 },
+        { start: 1080, end: 1230 },
+      ],
+    ],
+    ['de 5 a 8 de la tarde', [{ start: 1020, end: 1200 }]],
+    ['por las mañanas', [{ start: 360, end: 600 }]],
+    [
+      'mañana y tarde',
+      [
+        { start: 360, end: 600 },
+        { start: 960, end: 1260 },
+      ],
+    ],
+    ['per la tarda', [{ start: 960, end: 1260 }]],
+    [
+      'mornings and evenings',
+      [
+        { start: 360, end: 600 },
+        { start: 960, end: 1260 },
+      ],
+    ],
+    ['todo el día', 'all'],
+    ['a cualquier hora', 'all'],
+    ['de 7 a 10 y de 9 a 11', [{ start: 420, end: 660 }]],
+  ])('%s', (text, windows) => {
+    expect(parseTimeWindows(text)).toEqual(windows);
+  });
+
+  it.each(['a las 8 y 20', '¿de 7 a 9 hay trenes?', 'gracias', 'Castelldefels', '7:50'])(
+    'not windows: %s',
+    (text) => {
+      expect(parseTimeWindows(text)).toBeNull();
+    },
+  );
+
+  it.each([
+    ['la R2 Sud', 'R2S'],
+    ['r4', 'R4'],
+    ['RG1', 'RG1'],
+    ['la r2 nord', 'R2N'],
+    ['Castelldefels', null],
+  ])('line in %s', (text, line) => {
+    expect(lineMentioned(text)).toBe(line);
+  });
+
+  it('formats windows', () => {
+    expect(formatWindows(null)).toBe('todo el día');
+    expect(
+      formatWindows([
+        { start: 360, end: 600 },
+        { start: 960, end: 1260 },
+      ]),
+    ).toBe('de 6:00 a 10:00 y de 16:00 a 21:00');
+  });
+
+  const stations: Station[] = [
+    ['71705', 'Castelldefels'],
+    ['71801', 'Barcelona-Sants'],
+    ['71802', 'Barcelona-Passeig de Gràcia'],
+    ['71604', 'Calafell'],
+    ['71706', 'Gavà'],
+  ].map(([id, name]) => ({ id, name, lat: 0, lon: 0 }) as unknown as Station);
+
+  it.each([
+    [
+      'sigue la R2 Sud de Calafell a Passeig de Gràcia',
+      'calafell',
+      'passeig de gracia',
+      'line',
+      null,
+      'R2S',
+    ],
+    [
+      'vigila la línea entre Gavà y Sants de 7 a 9 y de 17 a 20',
+      'gava',
+      'sants',
+      'line',
+      [
+        { start: 420, end: 540 },
+        { start: 1020, end: 1200 },
+      ],
+      null,
+    ],
+    [
+      'Castelldefels a Sants, sin hora fija, entre semana',
+      'castelldefels',
+      'sants',
+      'line',
+      null,
+      null,
+    ],
+    [
+      'de Gavà a Sants por las mañanas de lunes a viernes',
+      'gava',
+      'sants',
+      null,
+      [{ start: 360, end: 600 }],
+      null,
+    ],
+    ['de Gavà a Sants a las 8 y 20', 'gava', 'sants', null, null, null],
+  ])('%s', (text, from, to, mode, windows, line) => {
+    const req = parseTripRequest(text);
+    expect(req.mode).toBe(mode);
+    expect(req.windows).toEqual(windows);
+    expect(req.line).toBe(line);
+    expect(resolveRoute(stations, req.route)).toMatchObject({ from, to });
+  });
+
+  it('keeps the time of a train trip', () => {
+    const req = parseTripRequest('de Gavà a Sants a las 8 y 20');
+    expect(req.minutes).toBe(500);
+    expect(parseTripRequest('Gavà a Sants a las 6 de la tarde').windows).toBeNull();
+    expect(parseTripRequest('Gavà a Sants a las 6 de la tarde').minutes).toBe(1080);
+  });
+});
+
+describe('detectLanguage', () => {
+  it.each([
+    ['Com vaig de Sitges a Passeig de Gràcia?', 'ca'],
+    ["Com arribo a l'aeroport des de Mataró dilluns a les 8?", 'ca'],
+    ['Quan surt el proper tren de Sants?', 'ca'],
+    ['¿Cómo voy de Gavà a Plaça de Catalunya?', 'es'],
+    ['¿hay obras en la R3?', 'es'],
+    ['¿cuándo sale el próximo de Sants?', 'es'],
+    ['From Sitges to Passeig de Gràcia on Monday at 9', 'en'],
+    ['how do I get to the airport', 'en'],
+    ['R2S', null],
+    ['Sants', null],
+  ])('%s', (text, lang) => {
+    expect(detectLanguage(text)).toBe(lang);
+  });
 });

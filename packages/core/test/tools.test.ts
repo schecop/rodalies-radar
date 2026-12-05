@@ -183,6 +183,52 @@ describe('agent tools', () => {
     expect(result.journeys[1]).not.toHaveProperty('connection');
   });
 
+  it('plan_journey (A → B): the route with its live incidents only, or "unknown" with the feed down', () => {
+    const { result } = run('plan_journey', { from: 'Castelldefels', to: 'Sants' }) as {
+      result: { journeys: unknown[]; alerts: { text: string }[] };
+    };
+    expect(result.journeys.length).toBeGreaterThan(0);
+    expect(result.alerts.map((a) => a.text)).toEqual(['Retrasos por una avería en Gavà.']);
+
+    const down = ctx({ snapshot: null, feedDownSince: NOW.getTime() - 300_000 });
+    expect(run('plan_journey', { from: 'Castelldefels', to: 'Sants' }, down).result).toMatchObject({
+      feed: { live_data: 'unavailable', since: '07:20' },
+      alerts: expect.stringMatching(/^unknown/),
+      journeys: [{ departs: '07:32' }, {}, {}],
+    });
+    expect(run('next_trains', { from: 'Gavà' }, down).result).toMatchObject({
+      alerts: expect.stringMatching(/^unknown/),
+    });
+  });
+
+  it('my_trips: a line watch comes with its section live status, both ways', () => {
+    const line = {
+      kind: 'line' as const,
+      from: 'Castelldefels',
+      to: 'Barcelona-Sants',
+      line: 'R2S',
+      hours: '07:00-09:00',
+      days: 'Mon-Fri',
+    };
+    const { result } = run('my_trips', {}, ctx({ myTrips: [line] })) as {
+      result: { trips: { status_now: Record<string, unknown> }[] };
+    };
+    expect(result.trips[0]!.status_now).toMatchObject({
+      feed: { live_data: 'ok' },
+      next_hour: { late_10min_or_more: 0, running_badly: false },
+      alerts: [{ text: 'Retrasos por una avería en Gavà.' }],
+      'next_to_Barcelona-Sants': [{ departs: '07:32', live: '+8 min' }, {}, {}],
+    });
+    const down = ctx({ myTrips: [line], snapshot: null, feedDownSince: NOW.getTime() - 60_000 });
+    expect(
+      (run('my_trips', {}, down).result as { trips: { status_now: unknown }[] }).trips[0]!
+        .status_now,
+    ).toMatchObject({
+      next_hour: expect.stringMatching(/^unknown/),
+      alerts: expect.stringMatching(/^unknown/),
+    });
+  });
+
   it('line_status: counts late trains and lists the line alerts', () => {
     const { result } = run('line_status', { line: 'r2s' });
     expect(result).toMatchObject({

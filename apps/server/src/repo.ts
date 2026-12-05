@@ -9,10 +9,22 @@ import { schema, type Db } from './db/index.ts';
 export type User = typeof schema.users.$inferSelect;
 export type Trip = typeof schema.trips.$inferSelect;
 export type NewTrip = Omit<typeof schema.trips.$inferInsert, 'id' | 'userId' | 'createdAt'>;
+/** A saved usual train. */
+export type TrainTrip = Trip & { kind: 'train'; trainNumber: string; departureMin: number };
+/** A saved line watch: a section, both directions, at varying times. */
+export type LineWatch = Trip & { kind: 'line' };
+export const isTrainTrip = (t: Trip): t is TrainTrip =>
+  t.kind === 'train' && t.trainNumber !== null && t.departureMin !== null;
+export const isLineWatch = (t: Trip): t is LineWatch => t.kind === 'line';
+type Owner = { telegramId: number; pseudonym: string };
 
 /** What the user already said, carried through the steps ("de Gavà a Sants a las 8 L-V"). */
 export interface TripDraft {
   toQuery?: string;
+  /** Watch the section at any time (a line watch), not one train. */
+  mode?: 'line' | 'train';
+  /** Line watch windows; null = all day. */
+  windows?: { start: number; end: number }[] | null;
   minutes?: number;
   weekdays?: number;
   /** Editing the time of this saved trip: the new train replaces it. */
@@ -46,6 +58,19 @@ export type Dialog =
       trainNumber: string;
       departureMin: number;
       /** Days ticked so far with the L M X J V S D buttons. */
+      selected?: number;
+    } & TripDraft)
+  /** Train or line watch? Asked when the user did not say. */
+  | ({ kind: 'trip'; step: 'mode'; fromId: string; toId: string } & TripDraft)
+  /** Line watch: when do they travel? */
+  | ({ kind: 'trip'; step: 'window'; fromId: string; toId: string } & TripDraft)
+  /** Line watch: which days? */
+  | ({
+      kind: 'trip';
+      step: 'lineDays';
+      fromId: string;
+      toId: string;
+      windows: { start: number; end: number }[] | null;
       selected?: number;
     } & TripDraft)
   /** Changing the days of a saved trip. */
@@ -93,7 +118,7 @@ export class Repo {
       .select()
       .from(schema.trips)
       .where(eq(schema.trips.userId, userId))
-      .orderBy(schema.trips.departureMin);
+      .orderBy(schema.trips.kind, schema.trips.departureMin, schema.trips.createdAt);
   }
 
   async getTrip(userId: string, tripId: string): Promise<Trip | null> {
@@ -107,7 +132,7 @@ export class Repo {
   async updateTrip(
     userId: string,
     tripId: string,
-    patch: Partial<Pick<Trip, 'weekdays'>>,
+    patch: Partial<Pick<Trip, 'weekdays' | 'windows'>>,
   ): Promise<Trip | null> {
     const [row] = await this.db
       .update(schema.trips)
@@ -125,8 +150,17 @@ export class Repo {
     return rows.length > 0;
   }
 
-  /** Every active trip with its owner's Telegram id and pseudonym (for the watcher). */
-  async activeTrips(): Promise<(Trip & { telegramId: number; pseudonym: string })[]> {
+  /** Every active usual train with its owner's Telegram id and pseudonym (for the watcher). */
+  async activeTrips(): Promise<(TrainTrip & Owner)[]> {
+    return (await this.activeAll()).filter((t): t is TrainTrip & Owner => isTrainTrip(t));
+  }
+
+  /** Every active line watch with its owner. */
+  async activeLineWatches(): Promise<(LineWatch & Owner)[]> {
+    return (await this.activeAll()).filter((t): t is LineWatch & Owner => isLineWatch(t));
+  }
+
+  private async activeAll(): Promise<(Trip & Owner)[]> {
     const rows = await this.db
       .select({
         trip: schema.trips,
@@ -205,8 +239,35 @@ export class Repo {
     const { user } = await this.touchUser(telegramId, 'es');
     const pseudonym = `test_${name}`;
     if (user.pseudonym === pseudonym) return user;
+    // An older test user may hold this name under another id (eval cases were renumbered).
+    await this.db.delete(schema.users).where(eq(schema.users.pseudonym, pseudonym));
     await this.db.update(schema.users).set({ pseudonym }).where(eq(schema.users.id, user.id));
     return { ...user, pseudonym };
+  }
+
+  /**
+   * Whether this user already got this kind of notification for this alert since `since`, from any
+   * of their trips or line watches: the same incident is sent once per user, not once per trip.
+   */
+  async userNotifiedAlert(
+    userId: string,
+    type: string,
+    alertId: string,
+    since: Date,
+  ): Promise<boolean> {
+    const [row] = await this.db
+      .select({ id: schema.notifications.id })
+      .from(schema.notifications)
+      .where(
+        and(
+          eq(schema.notifications.userId, userId),
+          eq(schema.notifications.type, type),
+          eq(schema.notifications.alertId, alertId),
+          gte(schema.notifications.detectedAt, since),
+        ),
+      )
+      .limit(1);
+    return Boolean(row);
   }
 
   /** Whether a notification with this key (alert id) was already sent for a trip. */

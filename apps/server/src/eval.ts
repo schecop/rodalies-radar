@@ -11,7 +11,7 @@ import { Agent } from './agent/agent.ts';
 import { AnthropicLLM } from './agent/anthropic.ts';
 import { config, requireEnv } from './config.ts';
 import { connect, runMigrations, schema } from './db/index.ts';
-import { CASES, guessLanguage, type EvalCase } from './evals/cases.ts';
+import { CASES, EVAL_INCIDENT_TEXT, guessLanguage, type EvalCase } from './evals/cases.ts';
 import { TimetableService } from './gtfs.ts';
 import { Repo } from './repo.ts';
 import { startTracing } from './tracing.ts';
@@ -33,6 +33,30 @@ const only = process.env.EVAL_ONLY?.split(',');
 const cases = CASES.filter((c) => !only || only.includes(c.id));
 const llm = new AnthropicLLM(requireEnv('ANTHROPIC_API_KEY'));
 
+/** The feed a case sees: the recorded snapshot, with a synthetic incident, or down. */
+function feedFor(c: EvalCase) {
+  const fetchedAt = row?.fetchedAt ?? null;
+  if (c.feed === 'down') {
+    return { snapshot: null, fetchedAt, downSince: new Date(Date.now() - 10 * 60_000) };
+  }
+  if (c.feed === 'incident' && snapshot) {
+    const alerts = new Map(snapshot.alerts);
+    alerts.set('EVAL-INC', {
+      id: 'EVAL-INC',
+      version: EVAL_INCIDENT_TEXT,
+      text: EVAL_INCIDENT_TEXT,
+      lines: ['R2S'],
+      routeIds: [],
+      stopIds: [],
+      taggedAllLines: false,
+      start: Date.now() / 1000 - 600,
+      end: null,
+    });
+    return { snapshot: { ...snapshot, alerts }, fetchedAt, downSince: null };
+  }
+  return { snapshot, fetchedAt, downSince: null };
+}
+
 function check(c: EvalCase, html: string, tools: string[], days: string[] = []): string[] {
   const problems: string[] = [];
   const called = tools.map((t) => t.replace(/!$/, ''));
@@ -49,14 +73,26 @@ function check(c: EvalCase, html: string, tools: string[], days: string[] = []):
 }
 
 const results: { id: string; ok: boolean; ms: number; usd: number }[] = [];
-for (const [i, c] of cases.entries()) {
-  const user = await repo.testUser(-100 - i, `eval_${c.id}`);
+for (const c of cases) {
+  const user = await repo.testUser(-100 - CASES.indexOf(c), `eval_${c.id}`);
+  for (const t of await repo.listTrips(user.id)) await repo.deleteTrip(user.id, t.id);
+  if (c.lineWatch) {
+    await repo.addTrip(user.id, {
+      kind: 'line',
+      fromStationId: c.lineWatch[0],
+      toStationId: c.lineWatch[1],
+      line: 'R2S',
+      weekdays: 127,
+      windows: null,
+    });
+  }
+  const view = feedFor(c);
   const agent = new Agent({
     llm,
     repo,
     network: config.network,
     timetable: () => timetables.timetable,
-    feed: () => ({ snapshot, fetchedAt: row?.fetchedAt ?? null, downSince: null }),
+    feed: () => view,
     config: { model, userDailyTurns: 1000 },
   });
   for (const q of c.before ?? []) await agent.ask({ user, text: q });
@@ -64,6 +100,8 @@ for (const [i, c] of cases.entries()) {
   const problems =
     a.outcome === 'ok' ? check(c, a.html, a.tools, a.days) : [`outcome ${a.outcome}`];
   results.push({ id: c.id, ok: problems.length === 0, ms: a.latencyMs, usd: a.costUsd });
+  // Evals share the app's database: a test trip left behind would be watched live.
+  for (const t of await repo.listTrips(user.id)) await repo.deleteTrip(user.id, t.id);
   console.log(
     `${problems.length ? '✗' : '✓'} ${c.id.padEnd(24)} ${String(a.latencyMs).padStart(5)} ms  tools ${a.tools.join(',') || '-'}${problems.length ? `\n    ${problems.join('; ')}\n    ${a.html.replace(/\n/g, '\n    ')}` : ''}`,
   );

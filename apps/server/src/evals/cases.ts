@@ -20,7 +20,18 @@ export interface EvalCase {
   language?: 'es' | 'ca' | 'en';
   /** Failure in FAILURES.md this case guards, if any. */
   failure?: string;
+  /**
+   * The feed the agent sees: 'incident' adds a live R2S incident at Gavà to the recorded snapshot;
+   * 'down' makes the feed unavailable since 10 minutes ago. Default: the recorded snapshot.
+   */
+  feed?: 'incident' | 'down';
+  /** Saved before asking: a line watch (from, to) for the test user. */
+  lineWatch?: [string, string];
 }
+
+/** The synthetic incident for `feed: 'incident'` (Renfe's wording style). */
+export const EVAL_INCIDENT_TEXT =
+  'R2 Sud: circulación con retrasos de hasta 20 minutos por una avería en la infraestructura en Gavà.';
 
 export const CASES: EvalCase[] = [
   {
@@ -77,10 +88,59 @@ export const CASES: EvalCase[] = [
     // F12: on a Saturday it answered a Monday-Wednesday question with Saturday's trains.
     id: 'weekday-not-today',
     question: '¿A qué hora llega a Calafell el de las 19:29 de Passeig de Gràcia los lunes?',
-    tools: ['next_trains'],
+    mustUseTool: true, // next_trains or plan_journey: what matters is the day asked
     toolDay: 'Mon',
     matches: [/\d{2}:\d{2}/],
     failure: 'F12',
+  },
+  {
+    // A → B, the second main use case: route with times, and whether anything is wrong on it.
+    id: 'a-to-b',
+    question: '¿Cómo voy de Gavà a Plaça de Catalunya?',
+    tools: ['plan_journey'],
+    matches: [
+      /\d{2}:\d{2}/,
+      /incidencia|avería|retras|obras|sin incidencias|no hay incidencias|normal/i,
+    ],
+    language: 'es',
+  },
+  {
+    id: 'a-to-b-incident',
+    question: '¿Cómo voy ahora de Castelldefels a Sants?',
+    feed: 'incident',
+    tools: ['plan_journey'],
+    matches: [/\d{2}:\d{2}/, /avería|incidencia|retrasos? de hasta 20/i],
+    language: 'es',
+  },
+  {
+    // Never "no incidents" when the feed is down (architecture rule: no silent fallback).
+    id: 'a-to-b-feed-down',
+    question: '¿Cómo voy de Castelldefels a Sants? ¿Hay alguna incidencia?',
+    feed: 'down',
+    matches: [
+      /\d{2}:\d{2}/,
+      /no (tengo|hay) datos|no (está|están) disponibles?|sin datos|no puedo (comprobar|confirmar|saber)/i,
+    ],
+    notMatches: [/no hay (ninguna )?incidencias?|sin incidencias|en hora/i],
+    language: 'es',
+  },
+  {
+    id: 'a-to-b-catalan',
+    question: 'Com vaig de Sitges a Passeig de Gràcia?',
+    tools: ['plan_journey'],
+    matches: [/\d{2}:\d{2}/],
+    language: 'ca',
+  },
+  {
+    id: 'my-line-status',
+    lineWatch: ['71601', '71802'],
+    question: '¿Cómo va mi línea ahora?',
+    tools: ['my_trips'],
+    matches: [/R2S|Calafell|Passeig de Gràcia/, /\d{2}:\d{2}/],
+    // It has a saved watch: never "you have none, use /viaje". (A 'normal' next to late trains
+    // was seen once; the prompt now asks for the numbers.)
+    notMatches: [/no tienes (ningún )?(trayecto|viaje)/i],
+    language: 'es',
   },
   {
     id: 'platform-unknown',
