@@ -23,6 +23,7 @@ describe('bot: line watches (a section at varying times)', () => {
   let sent: Sent[];
   let bot: ReturnType<typeof createBot>;
   let asked: string[];
+  let contexts: (string | undefined)[];
 
   const say = (text: string) => bot.handleUpdate(textUpdate(text));
   const tap = (data: string) => bot.handleUpdate(callbackUpdate(data));
@@ -40,6 +41,7 @@ describe('bot: line watches (a section at varying times)', () => {
   beforeEach(async () => {
     repo = new Repo(await testDb());
     asked = [];
+    contexts = [];
     const fake = fakeTelegram();
     sent = fake.sent;
     bot = createBot({
@@ -50,8 +52,9 @@ describe('bot: line watches (a section at varying times)', () => {
       timetable: () => timetable,
       botInfo: BOT_INFO,
       now: () => NOW,
-      ask: async ({ text }) => {
+      ask: async ({ text, context }) => {
         asked.push(text);
+        contexts.push(context);
         return `respuesta a: ${text}`;
       },
     });
@@ -195,5 +198,30 @@ describe('bot: line watches (a section at varying times)', () => {
     await say('sants');
     await say('¿hay incidencias ahora en la R2 Sud?');
     expect(asked).toEqual(['¿hay incidencias ahora en la R2 Sud?']);
+  });
+
+  it('F25: "toda la línea, de principio a fin" watches the line end to end', async () => {
+    await say('/viaje la R2 Sud');
+    expect(last()).toMatch(/Entre qué estaciones coges la R2S/);
+    await say('cojo toda la linea, de principio a fin');
+    expect(asked).toEqual([]);
+    expect(last()).toMatch(/A qué horas sueles viajar/);
+    await say('todo el día');
+    await say('L-V');
+    expect(last()).toMatch(/Castelldefels y Barcelona-Sants/);
+    await confirm();
+    expect((await saved()).trips[0]).toMatchObject({
+      kind: 'line',
+      fromStationId: '71705',
+      toStationId: '71801',
+    });
+  });
+
+  it('F25: leaving /viaje tells the agent, so it does not say "use /viaje" blind', async () => {
+    await say('/viaje');
+    await say('no sé muy bien desde dónde la verdad de todo esto');
+    expect(asked).toHaveLength(1);
+    expect(contexts[0]).toContain('was saving a trip with /viaje');
+    expect(last()).toMatch(/He dejado a medias/);
   });
 });

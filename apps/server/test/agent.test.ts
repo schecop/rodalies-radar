@@ -95,6 +95,15 @@ describe('agent', () => {
     expect(last[1]!.content[0]).toMatchObject({ text: 'No hay incidencias en la R2S.' });
   });
 
+  it('F25: what the bot just did reaches the model, after the clock line', async () => {
+    const llm = new FakeLLM([say('Vale.')]);
+    await agent(llm).ask({ user, text: 'sigue con ello', context: 'Bot context: left /viaje' });
+    const [msg] = llm.requests[0]!.messages;
+    expect(msg!.content[0]).toMatchObject({
+      text: expect.stringMatching(/^\[2026.*\]\n\[Bot context: left \/viaje\]\nsigue con ello$/),
+    });
+  });
+
   it('feeds tool errors back to the model instead of failing', async () => {
     const llm = new FakeLLM([call('next_trains', { from: 'Narnia' }), say('¿Qué estación?')]);
     const a = await agent(llm).ask({ user, text: 'trenes desde Narnia' });

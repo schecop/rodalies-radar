@@ -15,6 +15,7 @@ import {
 import { isDisrupted, lineScope, sectionHealth } from './line-watch.ts';
 import {
   formatMadridTime,
+  lineFamily,
   madridClock,
   nextTrains,
   serviceTimeToEpoch,
@@ -127,6 +128,13 @@ function when(ctx: ToolContext, date: unknown, time: unknown): Date {
     seconds = Number(m[1]) * 3600 + Number(m[2]) * 60;
   }
   return new Date(serviceTimeToEpoch(d, seconds));
+}
+
+/** Every line in the timetable. */
+function knownLines(ctx: ToolContext): Set<string> {
+  const known = new Set<string>();
+  for (const s of ctx.timetable.schedules.values()) known.add(s.line);
+  return known;
 }
 
 export function feedStatus(ctx: ToolContext): Record<string, unknown> {
@@ -275,7 +283,15 @@ const nextTrainsTool: ToolDef = {
         description:
           'Destination station name or id, or a city ("Barcelona") for any of its stations (optional)',
       },
-      line: { type: 'string', description: 'Only this line, e.g. "R2S" (optional)' },
+      line: {
+        type: 'string',
+        description: 'Only this line, e.g. "R2S"; "R2" covers R2, R2N and R2S (optional)',
+      },
+      last: {
+        type: 'boolean',
+        description:
+          'The LAST departures of that service day instead of the next ones: use it for "último tren", "l’últim tren", "last train" (optional)',
+      },
       date: { type: 'string', description: 'YYYY-MM-DD, for another day (optional)' },
       time: { type: 'string', description: 'HH:MM, departures from this time (optional)' },
       limit: { type: 'integer', description: 'How many, default 4, max 8' },
@@ -294,15 +310,25 @@ const nextTrainsTool: ToolDef = {
     }
     const at = when(ctx, input.date, input.time);
     const isNow = input.date === undefined && input.time === undefined;
-    const line =
-      typeof input.line === 'string' && input.line ? input.line.toUpperCase() : undefined;
-    const limit = limitOf(input.limit, 4, 8);
+    const known = knownLines(ctx);
+    const family =
+      typeof input.line === 'string' && input.line ? lineFamily(input.line, known) : undefined;
+    const served = family?.filter((l) => known.has(l));
+    const line = family && (served?.length ? served : family);
+    const last = input.last === true;
+    const limit = limitOf(input.limit, last ? 3 : 4, 8);
+    // The last trains of a day: everything left on that service day (its trips run past
+    // midnight, "24:30:00"), keeping the end of the list, not its start (F24).
+    const serviceDay = madridClock(at).date;
+    const dayEnd = serviceTimeToEpoch(serviceDay, 30 * 3600);
     let scheduled = nextTrains(ctx.timetable, from.station.id, to?.id ?? null, at, {
-      limit: city ? 60 : limit,
+      limit: city || last ? 500 : limit,
       // From now, also show trains that left a few minutes ago: they may be running late.
-      lookBackSec: isNow ? 10 * 60 : 0,
+      lookBackSec: isNow && !last ? 10 * 60 : 0,
+      ...(last ? { horizonSec: Math.max(0, (dayEnd - at.getTime()) / 1000) } : {}),
       ...(line ? { line } : {}),
     });
+    if (last) scheduled = scheduled.filter((d) => d.trip.serviceDate === serviceDay);
     if (city) {
       // To the city: trains that reach any of its stations; arrival at the first one.
       const ids = new Set(city.map((c) => c.id));
@@ -314,8 +340,9 @@ const nextTrainsTool: ToolDef = {
             ? [{ ...d, to: stop, arrivesAt: serviceTimeToEpoch(d.trip.serviceDate, stop.arrival) }]
             : [];
         })
-        .slice(0, limit);
+        .slice(0, last ? undefined : limit);
     }
+    if (last) scheduled = scheduled.slice(-limit);
     const departures = withLive(scheduled, ctx.snapshot, ctx.now, ctx.feedDownSince).filter(
       (d) => !isNow || d.expectedDeparture >= ctx.now.getTime() - 60_000,
     );
@@ -324,6 +351,13 @@ const nextTrainsTool: ToolDef = {
       from: from.station.name,
       ...(to ? { to: to.name } : city ? { to: `any ${input.to} station` } : {}),
       day: dayLabel(at),
+      ...(line && line.length > 1 ? { lines: line } : {}),
+      ...(last && departures.length
+        ? {
+            note_last:
+              'These are the last departures of the service day: the final one is the last train.',
+          }
+        : {}),
       feed: feedStatus(ctx),
       trains: departures.map((d) =>
         departureJson(d, city && d.to ? ctx.timetable.stations.get(d.to.stopId)?.name : undefined),
@@ -408,24 +442,32 @@ const lineStatus: ToolDef = {
     },
   },
   run(input, ctx) {
-    const line = typeof input.line === 'string' && input.line ? input.line.toUpperCase() : null;
-    const known = new Set<string>();
-    for (const s of ctx.timetable.schedules.values()) known.add(s.line);
-    if (line && !known.has(line))
-      return { error: `unknown line "${line}"`, lines: [...known].sort(compareLines) };
+    const asked = typeof input.line === 'string' && input.line ? input.line.toUpperCase() : null;
+    const known = knownLines(ctx);
+    // "R2" with no plain R2 in the timetable: the R2N and R2S (F23).
+    const family = asked ? lineFamily(asked, known).filter((l) => known.has(l)) : [];
+    if (asked && family.length === 0)
+      return { error: `unknown line "${asked}"`, lines: [...known].sort(compareLines) };
+    const line = family.length === 1 ? family[0]! : asked;
     if (!ctx.snapshot) return { line, feed: feedStatus(ctx) };
     const nowSec = ctx.now.getTime() / 1000;
-    const alerts = [...ctx.snapshot.alerts.values()].filter((a) =>
-      line
-        ? a.lines.includes(line) &&
-          (!a.taggedAllLines || a.text.includes(line)) &&
-          !lineNamedOnlyAsAlternative(a.text, line)
-        : true,
+    const alerts = [...ctx.snapshot.alerts.values()].filter(
+      (a) =>
+        !asked ||
+        family.some(
+          (l) =>
+            a.lines.includes(l) &&
+            (!a.taggedAllLines || a.text.includes(l)) &&
+            !lineNamedOnlyAsAlternative(a.text, l),
+        ),
     );
-    const trains = [...ctx.snapshot.trains.values()].filter((t) => !line || t.line === line);
+    const trains = [...ctx.snapshot.trains.values()].filter(
+      (t) => !asked || family.includes(t.line),
+    );
     const late = trains.filter((t) => !t.cancelled && (t.delaySec ?? 0) >= 5 * 60);
     return {
       line,
+      ...(family.length > 1 ? { lines: family } : {}),
       feed: feedStatus(ctx),
       trains_running: trains.length,
       late_5min_or_more: late.length,

@@ -76,7 +76,21 @@ export interface NextTrainsOptions {
   lookBackSec?: number;
   /** Look this far ahead. */
   horizonSec?: number;
-  line?: string;
+  /** Only these lines (see `lineFamily`). */
+  line?: string | string[];
+}
+
+/**
+ * The lines a rider means by a line name. Riders say "R2" for the R2, R2 Nord and R2 Sud, and
+ * Renfe's timetable has no plain "R2" trips at all at some stations (F23): a name also covers
+ * the lines that are that name plus one letter ("R2" → R2N, R2S), never "R1" → R11.
+ */
+export function lineFamily(line: string, known: Iterable<string>): string[] {
+  const wanted = line.trim().toUpperCase().replace(/\s+/g, '');
+  const out = new Set<string>([wanted]);
+  for (const k of known)
+    if (k.length === wanted.length + 1 && k.startsWith(wanted) && /[A-Z]$/.test(k)) out.add(k);
+  return [...out].sort((a, b) => (a === wanted ? -1 : b === wanted ? 1 : a.localeCompare(b)));
 }
 
 export function nextTrains(
@@ -87,6 +101,7 @@ export function nextTrains(
   { limit = 3, lookBackSec = 0, horizonSec = 3 * 3600, line }: NextTrainsOptions = {},
 ): Departure[] {
   const nowMs = now.getTime();
+  const lines = line === undefined ? null : new Set(Array.isArray(line) ? line : [line]);
   // Service days that can have departures in the window. The day before counts too: its trips
   // run past midnight ("24:05:00").
   const dates: string[] = [];
@@ -100,7 +115,7 @@ export function nextTrains(
   }
   const out: Departure[] = [];
   for (const { schedule, index } of timetable.callsByStation.get(fromId) ?? []) {
-    if (line && schedule.line !== line) continue;
+    if (lines && !lines.has(schedule.line)) continue;
     if (index === schedule.stops.length - 1) continue; // terminates here
     const from = schedule.stops[index]!;
     let to: StopTime | null = null;

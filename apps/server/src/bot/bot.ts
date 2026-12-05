@@ -9,6 +9,7 @@ import {
   DAY_INITIALS,
   findStations,
   formatWindows,
+  lineEnds,
   lineScope,
   parseTimeWindows,
   wantsLineWatch,
@@ -54,7 +55,7 @@ export interface BotDeps {
   /** Send everything without sound (night testing). */
   quiet?: boolean;
   /** Answers free text (the agent). Missing → a polite "not available". */
-  ask?: (input: { user: User; text: string }) => Promise<string>;
+  ask?: (input: { user: User; text: string; context?: string }) => Promise<string>;
   /** For tests: skip getMe. */
   botInfo?: BotConfig<Context>['botInfo'];
   /** For tests: replaces the network transport (installed below every other transformer). */
@@ -1001,6 +1002,21 @@ export function createBot(deps: BotDeps): Bot {
     if (req.line) draft.namedLines = [req.line];
     // Hours without a train time ("por las mañanas") mean a line watch too.
     if (req.mode === 'line' || (req.windows !== null && req.minutes === null)) draft.mode = 'line';
+    // "cojo toda la línea, de principio a fin" (F25): the line end to end, as a line watch.
+    const whole =
+      WHOLE_LINE.test(normalizeText(text)) &&
+      !/\?/.test(text) &&
+      !resolveRoute(stations(), req.route, deps.network) // "toda la R4 de Sants a Barberà"
+        ? (req.line ?? base.namedLines?.[0])
+        : undefined;
+    const ends = whole ? lineEnds(deps.timetable(), whole) : null;
+    const end = ends ? deps.timetable().stations.get(ends.bId) : undefined;
+    if (ends && end) {
+      draft.mode = 'line';
+      await deps.repo.setDialog(user.id, { kind: 'trip', step: 'to', fromId: ends.aId, ...draft });
+      await afterTo(ctx, user, ends.aId, end, draft);
+      return true;
+    }
     const route = resolveRoute(stations(), req.route, deps.network);
     // "la R2 Sud" alone, or "quiero darle seguimiento a la línea R4": which section?
     const leftover = req.route.trim();
@@ -1034,7 +1050,15 @@ export function createBot(deps: BotDeps): Bot {
     }
     if (!deps.ask) return void (await ctx.reply(t.agentUnavailable, html));
     await ctx.replyWithChatAction('typing').catch(() => {});
-    const answer = await deps.ask({ user, text });
+    // The model must know what the bot just did, or it contradicts it (F25: "usa /viaje" to a
+    // user who was in /viaje, then "no puedo guardar viajes").
+    const context =
+      note === t.leftDialog
+        ? 'Bot context: the user was saving a trip with /viaje and this message did not answer its question, so that flow was closed. Answer the message; if it was about the trip, tell them to send /viaje again followed by the whole trip in one message, written for them from this conversation (e.g. "/viaje la R2S de Sants a Calafell por las tardes").'
+        : note === t.stillPending
+          ? 'Bot context: a change to the user\'s trips is waiting for their confirmation (buttons above). Answer the message; they confirm with "sí" or say what to change.'
+          : undefined;
+    const answer = await deps.ask({ user, text, ...(context ? { context } : {}) });
     await ctx.reply(note ? `${answer}\n\n${note}` : answer, html);
   }
 
@@ -1553,6 +1577,10 @@ const SAVE_INTENT =
 /** "sí", "vale, guárdalo", "perfecto gracias", "d'acord": a yes to the pending change. */
 const YES =
   /^(?:(?:si|s|sip|vale|ok|okay|okey|oki|correcto|perfecto|exacto|eso es|eso|confirmo|confirmado|confirmar|guarda|guardalo|guardar|hazlo|adelante|dale|venga|claro|genial|bien|esta bien|todo bien|de acuerdo|yes|y|yep|yeah|sure|correct|right|d'acord|dacord|d acord|endavant|fet|molt be|perfecte)\s*)+(?:gracias|por favor|please|thanks|merci|grcs)?$/;
+
+/** "toda la línea", "de principio a fin", "la linia sencera": the whole line (F25). */
+const WHOLE_LINE =
+  /\b(?:toda la linea|linea entera|linea completa|entera|de principio a fin|de punta a punta|todo el recorrido|tota la linia|linia sencera|whole line|entire line|end to end)\b/;
 
 /** "las dos", "cualquiera", "both": every line on the section. */
 const ANY_LINE =

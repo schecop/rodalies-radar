@@ -8,11 +8,35 @@
  * change, and never present "no data" as "no incidents".
  */
 import { runsOn } from './commute.ts';
-import { madridClock, serviceTimeToEpoch, shiftDate, type LiveDeparture } from './departures.ts';
+import {
+  lineFamily,
+  madridClock,
+  serviceTimeToEpoch,
+  shiftDate,
+  type LiveDeparture,
+} from './departures.ts';
 import type { Alert } from './normalize.ts';
 import type { TimeWindow } from './phrases.ts';
 import { tripScope, type TripScope } from './policy.ts';
 import type { Timetable } from './static.ts';
+
+/**
+ * The two ends of a whole line ("toda la R2S, de principio a fin"), as its longest run in the
+ * timetable: a line watch over every station of it (F25). Null for a line with no trips.
+ */
+export function lineEnds(
+  timetable: Timetable,
+  line: string,
+): { line: string; aId: string; bId: string } | null {
+  const known = new Set<string>();
+  for (const s of timetable.schedules.values()) known.add(s.line);
+  const family = new Set(lineFamily(line, known));
+  let best: { line: string; stops: { stopId: string }[] } | null = null;
+  for (const s of timetable.schedules.values())
+    if (family.has(s.line) && (!best || s.stops.length > best.stops.length)) best = s;
+  if (!best || best.stops.length < 2) return null;
+  return { line: best.line, aId: best.stops[0]!.stopId, bId: best.stops.at(-1)!.stopId };
+}
 
 /** Both directions of a section: lines that run it either way, and every station in between. */
 export function lineScope(timetable: Timetable, aId: string, bId: string): TripScope {

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   AGENT_TOOLS,
   createTimetableBuilder,
+  lineEnds,
+  lineFamily,
   runTool,
   type Alert,
   type Snapshot,
@@ -247,5 +249,37 @@ describe('agent tools', () => {
       expect(t.description.length).toBeGreaterThan(30);
       expect(t.inputSchema.type).toBe('object');
     }
+  });
+
+  it('F23: "R2" covers the R2N and R2S, in next_trains and line_status', () => {
+    const { result } = run('next_trains', { from: 'Sants', line: 'R2', time: '07:00', limit: 1 });
+    expect(result).toMatchObject({
+      lines: ['R2N', 'R2S'],
+      trains: [{ line: 'R2N', departs: '07:02' }],
+    });
+    expect(run('line_status', { line: 'r2' }).result).toMatchObject({
+      line: 'R2',
+      lines: ['R2N', 'R2S'],
+    });
+    // "R1" is not "R11": only one extra letter counts.
+    expect(lineFamily('R1', ['R1', 'R11', 'R2S'])).toEqual(['R1']);
+  });
+
+  it('F24: last: true gives the last trains of the day, not the end of a short list', () => {
+    const { result } = run('next_trains', { from: 'Gavà', line: 'R2S', time: '21:00', last: true });
+    expect(result).toMatchObject({
+      note_last: expect.stringContaining('last train'),
+      trains: [{ departs: '21:42' }, { departs: '22:12' }, { departs: '22:42' }],
+    });
+    // From now, too (the evening's trains after 07:25).
+    const now = run('next_trains', { from: 'Gavà', last: true, limit: 1 }).result as {
+      trains: { departs: string }[];
+    };
+    expect(now.trains.map((t) => t.departs)).toEqual(['22:42']);
+  });
+
+  it('F25: a whole line runs from its first to its last station', () => {
+    expect(lineEnds(tt, 'R2S')).toEqual({ line: 'R2S', aId: '71705', bId: '71801' });
+    expect(lineEnds(tt, 'R9')).toBeNull();
   });
 });

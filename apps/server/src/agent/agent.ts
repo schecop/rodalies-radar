@@ -114,7 +114,19 @@ export class Agent {
     this.history.delete(pseudonym);
   }
 
-  async ask({ user, text }: { user: User; text: string }): Promise<AgentAnswer> {
+  /**
+   * `context`: what the bot knows and the model should, e.g. that the user just left the /viaje
+   * flow (F25). It goes in the bracketed line, never shown as the user's words.
+   */
+  async ask({
+    user,
+    text,
+    context,
+  }: {
+    user: User;
+    text: string;
+    context?: string;
+  }): Promise<AgentAnswer> {
     return tracer.startActiveSpan('agent.turn', async (span) => {
       const started = Date.now();
       setTraceAttrs(span, user.pseudonym);
@@ -127,7 +139,7 @@ export class Agent {
       const traceId = span.spanContext().traceId;
       let answer: AgentAnswer;
       try {
-        answer = await this.turn(user, text, span, started, traceId);
+        answer = await this.turn(user, text, span, started, traceId, context);
       } catch (error) {
         // Never surface an exception to the user: answer, log, and mark the trace as failed.
         span.recordException(error as Error);
@@ -162,8 +174,10 @@ export class Agent {
     span: Span,
     started: number,
     traceId: string,
+    context?: string,
   ): Promise<AgentAnswer> {
     const now = this.now();
+    const head = (at: Date) => `${clockLine(at, text)}${context ? `\n[${context}]` : ''}`;
     const capped = await this.capped(user, now);
     if (capped) {
       const answer: AgentAnswer = {
@@ -196,7 +210,7 @@ export class Agent {
       past && now.getTime() - past.at < this.config.historyTtlMs ? [...past.messages] : [];
     messages.push({
       role: 'user',
-      content: [{ type: 'text', text: `${clockLine(now, text)}\n${text}` }],
+      content: [{ type: 'text', text: `${head(now)}\n${text}` }],
     });
     const firstNew = messages.length - 1;
 
@@ -329,7 +343,7 @@ export class Agent {
         ...messages.slice(0, firstNew),
         {
           role: 'user' as const,
-          content: [{ type: 'text' as const, text: `${clockLine(now, text)}\n${text}` }],
+          content: [{ type: 'text' as const, text: `${head(now)}\n${text}` }],
         },
         { role: 'assistant' as const, content: [{ type: 'text' as const, text: finalText }] },
       ].slice(-2 * this.config.historyExchanges);

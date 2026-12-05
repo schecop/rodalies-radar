@@ -534,6 +534,19 @@ export const PROFILES: Profile[] = [
     never: [/agente/],
   },
   {
+    // F25: the real chat of 5 Dec 2026, 21:07.
+    name: 'line-whole-line',
+    steps: [
+      '/viaje la R2S',
+      'cojo toda la linea, de principio a fin',
+      { tap: /Solo la R2S/ },
+      { tap: /Todo el día/ },
+      { tap: /Todos los días/ },
+    ],
+    expect: { trips: ['Sant Vicenç de Calders → Barcelona Estació de França LINE R2S mask 127'] },
+    never: [/agente/],
+  },
+  {
     name: 'line-fix-lines-at-confirm',
     confirm: 'manual',
     steps: [
