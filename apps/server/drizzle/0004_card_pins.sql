@@ -1,0 +1,1 @@
+ALTER TABLE "watches" ADD COLUMN "pinned" boolean DEFAULT false NOT NULL;

@@ -134,6 +134,12 @@ const sender: Sender = {
       if (!String(error).includes('message is not modified')) throw error;
     }
   },
+  pin: async (chatId, messageId) => {
+    await bot.api.pinChatMessage(chatId, messageId, { disable_notification: true });
+  },
+  unpin: async (chatId, messageId) => {
+    await bot.api.unpinChatMessage(chatId, messageId);
+  },
 };
 
 const tracer = trace.getTracer('rodalies-radar.warnings');

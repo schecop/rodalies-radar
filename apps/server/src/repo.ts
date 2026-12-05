@@ -224,9 +224,36 @@ export class Repo {
           state: row.state,
           watchedTripId: row.watchedTripId,
           cardMessageId: row.cardMessageId,
+          ...(row.pinned !== undefined ? { pinned: row.pinned } : {}),
           updatedAt: new Date(),
         },
       });
+  }
+
+  /** Cards still pinned in a chat, with the chat to unpin them from. */
+  async pinnedCards(tripId?: string) {
+    return this.db
+      .select({
+        tripId: schema.watches.tripId,
+        serviceDate: schema.watches.serviceDate,
+        cardMessageId: schema.watches.cardMessageId,
+        telegramId: schema.users.telegramId,
+      })
+      .from(schema.watches)
+      .innerJoin(schema.trips, eq(schema.watches.tripId, schema.trips.id))
+      .innerJoin(schema.users, eq(schema.trips.userId, schema.users.id))
+      .where(
+        tripId
+          ? and(eq(schema.watches.pinned, true), eq(schema.watches.tripId, tripId))
+          : eq(schema.watches.pinned, true),
+      );
+  }
+
+  async setUnpinned(tripId: string, serviceDate: string): Promise<void> {
+    await this.db
+      .update(schema.watches)
+      .set({ pinned: false })
+      .where(and(eq(schema.watches.tripId, tripId), eq(schema.watches.serviceDate, serviceDate)));
   }
 
   async logNotification(row: typeof schema.notifications.$inferInsert): Promise<void> {

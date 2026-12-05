@@ -51,6 +51,9 @@ export interface Sender {
   send(chatId: number, html: string, opts: { silent: boolean }): Promise<number>;
   /** Throws if the message is gone; the watcher then sends a new card. */
   edit(chatId: number, messageId: number, html: string): Promise<void>;
+  /** Pins the card at the top of the chat (silently), and unpins it when its watch is over. */
+  pin?(chatId: number, messageId: number): Promise<void>;
+  unpin?(chatId: number, messageId: number): Promise<void>;
 }
 
 interface StoredLineWatch {
@@ -145,6 +148,8 @@ export class Watcher {
     now: Date,
     detectedAt = now,
   ): Promise<{ cards: number; notifications: number }> {
+    this.seen.clear();
+    this.failed.clear();
     const trips = await this.deps.repo.activeTrips();
     let cards = 0;
     let notifications = 0;
@@ -154,6 +159,7 @@ export class Watcher {
         cards += r.card ? 1 : 0;
         notifications += r.notifications;
       } catch (error) {
+        this.failed.add(trip.id);
         this.log('watch failed', { trip: trip.id, error: String(error) });
       }
     }
@@ -163,10 +169,44 @@ export class Watcher {
         cards += r.card ? 1 : 0;
         notifications += r.notifications;
       } catch (error) {
+        this.failed.add(watch.id);
         this.log('line watch failed', { trip: watch.id, error: String(error) });
       }
     }
+    await this.unpinFinished();
     return { cards, notifications };
+  }
+
+  /** Watches saved in this tick (tripId|serviceDate), and trips whose watch failed. */
+  private seen = new Set<string>();
+  private failed = new Set<string>();
+
+  /** A card whose watch was not active in this tick is over: take it off the top of the chat. */
+  private async unpinFinished() {
+    if (!this.deps.sender.unpin) return;
+    for (const p of await this.deps.repo.pinnedCards()) {
+      if (this.seen.has(`${p.tripId}|${p.serviceDate}`) || this.failed.has(p.tripId)) continue;
+      try {
+        if (p.cardMessageId !== null) await this.deps.sender.unpin(p.telegramId, p.cardMessageId);
+      } catch (error) {
+        this.log('unpin failed', { trip: p.tripId, error: String(error) });
+      }
+      await this.deps.repo.setUnpinned(p.tripId, p.serviceDate);
+    }
+  }
+
+  /** Sends a new card and pins it; a card that replaces a lost one is pinned instead of it. */
+  private async sendCard(chatId: number, html: string, old: number | null) {
+    const id = await this.deps.sender.send(chatId, html, { silent: true });
+    if (!this.deps.sender.pin) return { id, pinned: false };
+    try {
+      if (old !== null) await this.deps.sender.unpin?.(chatId, old).catch(() => {});
+      await this.deps.sender.pin(chatId, id);
+      return { id, pinned: true };
+    } catch (error) {
+      this.log('pin failed', { error: String(error) });
+      return { id, pinned: false };
+    }
   }
 
   private async watchTrip(
@@ -274,15 +314,16 @@ export class Watcher {
     let cardSent = false;
     // Compare without the "updated at" line, so the card is edited only when something changed.
     const meaningful = (s: string | null) => s?.replace(/\n<i>Actualizado.*<\/i>$/, '') ?? null;
+    let pinned = row?.pinned ?? false;
     if (cardMessageId === null) {
-      cardMessageId = await this.deps.sender.send(trip.telegramId, html, { silent: true });
+      ({ id: cardMessageId, pinned } = await this.sendCard(trip.telegramId, html, null));
       cardSent = true;
     } else if (meaningful(stored.cardText) !== meaningful(html)) {
       try {
         await this.deps.sender.edit(trip.telegramId, cardMessageId, html);
         cardSent = true;
       } catch {
-        cardMessageId = await this.deps.sender.send(trip.telegramId, html, { silent: true });
+        ({ id: cardMessageId, pinned } = await this.sendCard(trip.telegramId, html, cardMessageId));
         cardSent = true;
       }
     }
@@ -328,7 +369,9 @@ export class Watcher {
       watchedTripId: train!.trip.tripId,
       state: next_,
       cardMessageId,
+      pinned,
     });
+    this.seen.add(`${trip.id}|${watch.date}`);
     return { card: cardSent, notifications: toSend.length };
   }
 
@@ -405,6 +448,7 @@ export class Watcher {
       bName: tt.stations.get(b)?.name ?? b,
     };
     let cardMessageId = row?.cardMessageId ?? null;
+    let pinned = row?.pinned ?? false;
     let cardText = stored.cardText;
     let cardSent = false;
     if (watch.windows?.length) {
@@ -423,13 +467,17 @@ export class Watcher {
       });
       const meaningful = (s: string | null) => s?.replace(/\n<i>Actualizado.*<\/i>$/, '') ?? null;
       if (cardMessageId === null) {
-        cardMessageId = await this.deps.sender.send(watch.telegramId, html, { silent: true });
+        ({ id: cardMessageId, pinned } = await this.sendCard(watch.telegramId, html, null));
         cardSent = true;
       } else if (meaningful(stored.cardText) !== meaningful(html)) {
         try {
           await this.deps.sender.edit(watch.telegramId, cardMessageId, html);
         } catch {
-          cardMessageId = await this.deps.sender.send(watch.telegramId, html, { silent: true });
+          ({ id: cardMessageId, pinned } = await this.sendCard(
+            watch.telegramId,
+            html,
+            cardMessageId,
+          ));
         }
         cardSent = true;
       }
@@ -475,7 +523,9 @@ export class Watcher {
       watchedTripId: null,
       state: next,
       cardMessageId,
+      pinned,
     });
+    this.seen.add(`${watch.id}|${key}`);
     return { card: cardSent, notifications: sent };
   }
 }

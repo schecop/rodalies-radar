@@ -29,6 +29,13 @@
       "when": 1796488620689,
       "tag": "0003_line_watches",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796497423198,
+      "tag": "0004_card_pins",
+      "breakpoints": true
     }
   ]
 }

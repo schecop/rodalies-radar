@@ -740,6 +740,12 @@ export function createBot(deps: BotDeps): Bot {
         ));
       }
       case 'deleteTrip': {
+        // Its card leaves the top of the chat with it.
+        for (const p of await deps.repo.pinnedCards(a.tripId)) {
+          if (p.cardMessageId !== null) {
+            await ctx.api.unpinChatMessage(p.telegramId, p.cardMessageId).catch(() => {});
+          }
+        }
         const ok = await deps.repo.deleteTrip(user.id, a.tripId);
         await deps.repo.setDialog(user.id, null);
         // Observability: a trip vanishing from the DB must be explainable from the log.
@@ -1101,6 +1107,7 @@ export function createBot(deps: BotDeps): Bot {
     if (kind === 'borrar') {
       await ctx.editMessageReplyMarkup().catch(() => {});
       if (a === 'yes') {
+        await ctx.unpinAllChatMessages().catch(() => {});
         await deps.repo.deleteUser(user.id);
         log('deleted user', { pseudonym: user.pseudonym });
         await ctx.reply(t.deleted, html);

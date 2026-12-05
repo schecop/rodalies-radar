@@ -82,6 +82,21 @@ describe('line watch', () => {
     });
   });
 
+  it('pins the card while the window lasts and unpins it after', async () => {
+    const pins: string[] = [];
+    sender.pin = async (_chat, id) => void pins.push(`pin ${id}`);
+    sender.unpin = async (_chat, id) => void pins.push(`unpin ${id}`);
+    const w = watcher();
+    await w.tick(feed({}, at('06:30')), at('06:30'));
+    expect(pins).toEqual([`pin ${card()!.id}`]);
+    await w.tick(feed({}, at('08:00')), at('08:00'));
+    expect(pins).toHaveLength(1); // still the window: stays pinned, pinned once
+    await w.tick(feed({}, at('09:30')), at('09:30'));
+    expect(pins).toEqual([`pin ${card()!.id}`, `unpin ${card()!.id}`]);
+    await w.tick(feed({}, at('09:31')), at('09:31'));
+    expect(pins).toHaveLength(2); // unpinned once
+  });
+
   it('follows a morning window: silent card, incident once, then its end', async () => {
     const w = watcher();
     await w.tick(feed({}, at('06:20')), at('06:20'));

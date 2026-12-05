@@ -88,6 +88,8 @@ export const watches = pgTable(
     watchedTripId: text('watched_trip_id'),
     state: jsonb('state').notNull(),
     cardMessageId: bigint('card_message_id', { mode: 'number' }),
+    /** The card is pinned in the chat; unpinned once the watch is over. */
+    pinned: boolean('pinned').notNull().default(false),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.tripId, t.serviceDate] })],

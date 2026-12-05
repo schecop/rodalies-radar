@@ -82,6 +82,19 @@ describe('watcher', () => {
     });
   });
 
+  it('pins the train card until the trip is over', async () => {
+    const pins: string[] = [];
+    sender.pin = async (_chat, id) => void pins.push(`pin ${id}`);
+    sender.unpin = async (_chat, id) => void pins.push(`unpin ${id}`);
+    const w = watcher();
+    await w.tick(feed('missing', at('06:40')), at('06:40'));
+    await w.tick(feed({ delaySec: 0 }, at('07:40')), at('07:40'));
+    expect(pins).toEqual(['pin 1']);
+    // Well after the 07:55 arrival: the watch is over.
+    await w.tick(feed({ delaySec: 0 }, at('09:30')), at('09:30'));
+    expect(pins).toEqual(['pin 1', 'unpin 1']);
+  });
+
   it('follows one morning: silent card, delay warning once, incident, cancellation', async () => {
     const w = watcher();
     // 06:20: before the window (opens 60 min before 07:32).
