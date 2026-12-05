@@ -131,6 +131,49 @@ Te mandaré una tarjeta <b>silenciosa</b> una hora antes con el estado real de t
 export const tripLabel = (line: string, time: number, from: string, to: string) =>
   `${esc(line)} de las ${formatMinutes(time)} (${esc(from)} → ${esc(to)})`;
 
+// ── Confirmation: nothing is saved, changed or removed until the user says "sí" ──────────────
+export const confirmSaveTrains = (
+  from: string,
+  to: string,
+  items: { line: string; time: number; weekdays: number }[],
+  replacing: string | null,
+) =>
+  `📝 ${replacing ? `Voy a cambiar el ${replacing} por` : 'Voy a guardar'}:
+${items
+  .map(
+    (i) =>
+      `🚆 <b>${esc(i.line)} de las ${formatMinutes(i.time)}</b>, ${esc(from)} → ${esc(to)}, <b>${formatWeekdays(i.weekdays)}</b>`,
+  )
+  .join('\n')}
+
+¿Está bien? Toca «Sí», o dime qué cambio («mejor a las 8», «solo de lunes a jueves»).`;
+export const confirmSaveLine = (
+  lines: string,
+  from: string,
+  to: string,
+  windows: string,
+  weekdays: number,
+) =>
+  `📝 Voy a vigilar:
+〰️ la <b>${esc(lines)}</b> entre <b>${esc(from)} y ${esc(to)}</b> (en los dos sentidos)
+🕐 <b>${windows}</b>
+📅 <b>${formatWeekdays(weekdays)}</b>
+
+¿Está bien? Toca «Sí», o dime qué cambio («de 8 a 10», «solo de lunes a jueves»).`;
+export const confirmSetWindows = (trip: string, windows: string) =>
+  `📝 Voy a cambiar las horas del ${trip.replace(/, .*$/, '')} a <b>${windows}</b>. ¿Está bien?`;
+export const confirmSetDays = (trip: string, mask: number) =>
+  `📝 Voy a cambiar los días del ${trip} a <b>${formatWeekdays(mask)}</b>. ¿Está bien?`;
+export const confirmDeleteTrip = (trip: string) =>
+  `🗑️ Voy a quitar el ${trip}. Dejaré de avisarte de él. ¿Seguro?`;
+export const confirmUnclear =
+  'No he entendido si lo hago. Toca «Sí» para confirmar, «Corregir» para cambiar algo o «Cancelar» para dejarlo.';
+export const confirmStale = 'Ese botón es de una propuesta anterior; no he hecho nada.';
+export const confirmCancelled = 'Vale, no he cambiado nada.';
+export const stillPending =
+  '<i>(Sigue pendiente de confirmar lo de antes: responde «sí», dime qué cambio o «cancelar».)</i>';
+export const whatToFix = 'Vale. ¿Qué cambio? Toca una opción o escríbelo.';
+
 export const noTrips = 'No tienes trayectos guardados. Usa /viaje para añadir uno.';
 export const tripsHeader = (lines: string[]) =>
   `<b>Tus trayectos</b>

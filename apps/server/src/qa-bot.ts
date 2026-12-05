@@ -25,6 +25,8 @@ interface Profile {
   expect?: { trips: string[] };
   /** Bot lines that must never appear (a wrong reading the user would see). */
   never?: RegExp[];
+  /** 'manual': the profile answers the "¿Está bien?" itself; otherwise the runner taps «Sí». */
+  confirm?: 'manual';
 }
 
 // Wednesday 9 Dec 2026, 21:00 in Madrid.
@@ -44,6 +46,18 @@ export const PROFILES: Profile[] = [
       { tap: /Lunes a viernes/ },
     ],
     expect: { trips: ['Calafell → Barcelona-Passeig de Gràcia LINE mask 31'] },
+    never: [/agente/],
+  },
+  {
+    // F17: Pablo's third real chat, word for word at the start.
+    name: 'line-follow-request-r4',
+    steps: [
+      'quiero darle seguimiento a la linea R4',
+      'de Sants a Barberà del Vallès',
+      'de 19 a 20',
+      'todos los días',
+    ],
+    expect: { trips: ['Barcelona-Sants → Barberà del Vallès LINE mask 127'] },
     never: [/agente/],
   },
   {
@@ -434,6 +448,72 @@ export const PROFILES: Profile[] = [
     ],
     expect: { trips: ['Gavà → Barcelona-Sants mask 10'] },
   },
+  // ── Human in the loop: nothing is saved until the user says "sí" ────────────────────────────
+  {
+    name: 'confirm-typed-fix-days',
+    confirm: 'manual',
+    steps: [
+      '/viaje de Gavà a Sants, sin hora fija, por las mañanas, L-V',
+      'no, solo de lunes a jueves',
+      'sí',
+    ],
+    expect: { trips: ['Gavà → Barcelona-Sants LINE mask 15'] },
+    never: [/agente/],
+  },
+  {
+    name: 'confirm-cancel-saves-nothing',
+    confirm: 'manual',
+    steps: ['/viaje de Gavà a Sants, sin hora fija, por las mañanas, L-V', { tap: /Cancelar/ }],
+    expect: { trips: [] },
+  },
+  {
+    name: 'confirm-fix-button-hours',
+    confirm: 'manual',
+    steps: [
+      '/viaje de Gavà a Sants, sin hora fija, por las mañanas, L-V',
+      { tap: /Corregir/ },
+      { tap: /Horas/ },
+      'de 7 a 9',
+      'vale, guárdalo',
+    ],
+    expect: { trips: ['Gavà → Barcelona-Sants LINE mask 31'] },
+    never: [/agente/, /No he entendido/],
+  },
+  {
+    name: 'confirm-train-new-time',
+    confirm: 'manual',
+    steps: [
+      '/viaje de Gavà a Sants a las 8, L-V',
+      'el primero',
+      'mejor a las 7',
+      'el primero',
+      'sí',
+    ],
+    expect: { trips: ['Gavà → Barcelona-Sants mask 31'] },
+    never: [/agente/],
+  },
+  {
+    name: 'confirm-question-keeps-pending',
+    confirm: 'manual',
+    steps: [
+      '/viaje de Gavà a Sants, sin hora fija, por las mañanas, L-V',
+      '¿hay retrasos ahora en la R2 Sud?',
+      'sí',
+    ],
+    expect: { trips: ['Gavà → Barcelona-Sants LINE mask 31'] },
+  },
+  {
+    name: 'confirm-delete-trip',
+    confirm: 'manual',
+    steps: [
+      '/viaje de Gavà a Sants, sin hora fija, por las mañanas, L-V',
+      'ok',
+      '/mis_viajes',
+      { tap: /Quitar/ },
+      { tap: /Sí, quitar/ },
+    ],
+    expect: { trips: [] },
+  },
 ];
 
 interface Button {
@@ -448,15 +528,18 @@ async function run(profile: Profile, timetable: Awaited<ReturnType<typeof loadTi
   const out: string[] = [];
   let buttons: Button[] = [];
   let messageId = 100;
+  const seen = { confirm: false }; // the last reply asked "¿Está bien?"
   const transport: Transformer = async (_prev, method, payload) => {
     const p = payload as Record<string, unknown>;
     if (method === 'sendMessage' || method === 'editMessageText') {
       const kb = (p.reply_markup as { inline_keyboard?: Button[][] } | undefined)?.inline_keyboard;
-      if (kb)
+      if (kb) {
         buttons = kb.flat().map((b) => ({
           text: b.text,
           data: (b as unknown as { callback_data?: string }).callback_data ?? '',
         }));
+        seen.confirm = buttons.some((b) => b.data.startsWith('cf:yes:'));
+      }
       const text = String(p.text).replace(/<[^>]+>/g, '');
       out.push(
         `  bot${method === 'editMessageText' ? ' (edit)' : ''}: ${text.replaceAll('\n', '\n       ')}`,
@@ -499,6 +582,22 @@ async function run(profile: Profile, timetable: Awaited<ReturnType<typeof loadTi
   await bot.init();
   let id = 1;
   const from = { id: 42, is_bot: false, first_name: 'QA', language_code: 'es' };
+  const tap = (data: string): Update =>
+    ({
+      update_id: id++,
+      callback_query: {
+        id: String(id),
+        from,
+        chat_instance: '1',
+        data,
+        message: {
+          message_id: messageId,
+          date: 0,
+          chat: { id: 42, type: 'private', first_name: 'QA' },
+          text: '',
+        },
+      },
+    }) as Update;
   for (const step of profile.steps) {
     let update: Update;
     if (typeof step === 'string') {
@@ -538,7 +637,15 @@ async function run(profile: Profile, timetable: Awaited<ReturnType<typeof loadTi
         },
       } as Update;
     }
+    seen.confirm = false;
     await bot.handleUpdate(update);
+    // A real user confirms what they asked for: tap «Sí» unless the profile answers itself.
+    while (seen.confirm && profile.confirm !== 'manual') {
+      seen.confirm = false;
+      const yes = buttons.find((b) => b.data.startsWith('cf:yes:'))!;
+      out.push(`user: (tap «${yes.text}») [auto]`);
+      await bot.handleUpdate(tap(yes.data));
+    }
   }
   const name = (s: string) => timetable.stations.get(s)?.name ?? s;
   const trips = await db.select().from(schema.trips);

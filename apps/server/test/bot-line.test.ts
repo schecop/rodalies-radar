@@ -27,6 +27,11 @@ describe('bot: line watches (a section at varying times)', () => {
   const say = (text: string) => bot.handleUpdate(textUpdate(text));
   const tap = (data: string) => bot.handleUpdate(callbackUpdate(data));
   const last = () => texts(sent).at(-1)!;
+  const confirm = async () => {
+    const yes = lastButtons(sent).find((b) => b.data.startsWith('cf:yes:'));
+    expect(yes, 'a confirmation was asked').toBeDefined();
+    await tap(yes!.data);
+  };
   const saved = async () => {
     const [user] = await repo.db.select().from(schema.users);
     return { user: user!, trips: await repo.listTrips(user!.id) };
@@ -63,6 +68,9 @@ describe('bot: line watches (a section at varying times)', () => {
     await tap('win:mt');
     expect(last()).toMatch(/Qué días/);
     await tap('wd:31');
+    expect(last()).toMatch(/Voy a vigilar:.*R2S.*Castelldefels y Barcelona-Sants/s);
+    expect(await repo.db.select().from(schema.trips)).toHaveLength(0);
+    await confirm();
     expect(last()).toMatch(
       /Vigilo la <b>R2S<\/b> entre <b>Castelldefels y Barcelona-Sants<\/b>.*de 6:00 a 10:00 y de 16:00 a 21:00.*de lunes a viernes/s,
     );
@@ -89,6 +97,7 @@ describe('bot: line watches (a section at varying times)', () => {
     await say(
       '/viaje de Castelldefels a Sants, sin hora fija, de 7 a 9 y de 17 a 20, entre semana',
     );
+    await confirm();
     expect(last()).toMatch(
       /Vigilo la <b>R2S<\/b>.*de 7:00 a 9:00 y de 17:00 a 20:00.*lunes a viernes/s,
     );
@@ -105,6 +114,7 @@ describe('bot: line watches (a section at varying times)', () => {
     expect(last()).toMatch(/No he entendido las horas/);
     await say('por las mañanas');
     await say('todos menos el domingo');
+    await confirm();
     expect(last()).toMatch(/de 6:00 a 10:00.*de lunes a sábado/s);
     expect((await saved()).trips[0]).toMatchObject({ kind: 'line', weekdays: 63 });
   });
@@ -125,6 +135,7 @@ describe('bot: line watches (a section at varying times)', () => {
     expect(last()).toMatch(/A qué horas sueles viajar/);
     await say('todo el día');
     await say('L-V');
+    await confirm();
     expect(last()).toMatch(/todo el día/);
     expect((await saved()).trips[0]).toMatchObject({ kind: 'line', windows: null });
   });
@@ -133,6 +144,7 @@ describe('bot: line watches (a section at varying times)', () => {
     await say('sigue la R2S de Castelldefels a Sants por las tardes');
     expect(last()).toMatch(/Qué días/);
     await say('de lunes a jueves');
+    await confirm();
     expect((await saved()).trips[0]).toMatchObject({
       kind: 'line',
       weekdays: 15,
@@ -142,7 +154,10 @@ describe('bot: line watches (a section at varying times)', () => {
 
   it('edits the hours and days of a saved watch, typed or from /mis_viajes', async () => {
     await say('/viaje de Castelldefels a Sants a distintas horas, por las mañanas, L-V');
+    await confirm();
     await say('de 8 a 10');
+    expect(last()).toMatch(/Voy a cambiar las horas .* a <b>de 8:00 a 10:00/);
+    await confirm();
     expect(last()).toMatch(
       /Hecho: el tramo R2S · Castelldefels ↔ Barcelona-Sants queda <b>de 8:00 a 10:00/,
     );
@@ -153,13 +168,25 @@ describe('bot: line watches (a section at varying times)', () => {
     const hours = lastButtons(sent).find((b) => b.text.includes('Horas'))!;
     await tap(hours.data);
     await tap('win:all');
+    await confirm();
     expect(last()).toMatch(/queda <b>todo el día/);
     await say('solo los lunes');
-    const kb = lastButtons(sent);
-    await tap(kb[0]!.data);
+    await confirm();
     const { trips } = await saved();
     expect(trips).toHaveLength(1);
     expect(trips[0]).toMatchObject({ kind: 'line', windows: null, weekdays: 1 });
+  });
+
+  it('F17: "quiero darle seguimiento a la línea…" starts the watch; a question stays with the agent', async () => {
+    await say('quiero darle seguimiento a la linea R2 Sud');
+    expect(last()).toMatch(/Entre qué estaciones coges la R2S/);
+    await say('de Castelldefels a Sants');
+    expect(last()).toMatch(/A qué horas sueles viajar/);
+    await say('/cancelar');
+    await say('¿cómo va la R2 Sud?');
+    await say('avísame si hay problemas en la R2 Sud');
+    expect(asked).toEqual(['¿cómo va la R2 Sud?']);
+    expect(last()).toMatch(/Entre qué estaciones coges la R2S/);
   });
 
   it('lets a question leave the dialog', async () => {

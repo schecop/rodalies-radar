@@ -34,7 +34,7 @@ import {
 } from '@rodalies-radar/core';
 import { Bot, InlineKeyboard, type BotConfig, type Context, type Transformer } from 'grammy';
 
-import type { Dialog, PickedTrain, Repo, Trip, TripDraft, User } from '../repo.ts';
+import type { Dialog, PendingAction, PickedTrain, Repo, Trip, TripDraft, User } from '../repo.ts';
 
 type TimeDialog = Extract<Dialog, { step: 'time' }>;
 import * as t from './texts.ts';
@@ -214,6 +214,14 @@ export function createBot(deps: BotDeps): Bot {
     all: null,
   };
 
+  const windowKeyboard = () =>
+    new InlineKeyboard()
+      .text('🌅 Mañanas (6–10)', 'win:m')
+      .text('🌆 Tardes (16–21)', 'win:t')
+      .row()
+      .text('Mañana y tarde', 'win:mt')
+      .text('🕐 Todo el día', 'win:all');
+
   async function afterLineMode(
     ctx: Context,
     user: User,
@@ -227,12 +235,7 @@ export function createBot(deps: BotDeps): Bot {
       return afterWindows(ctx, user, fromId, toId, draft.windows, rest);
     }
     await deps.repo.setDialog(user.id, { kind: 'trip', step: 'window', fromId, toId, ...rest });
-    const kb = new InlineKeyboard()
-      .text('🌅 Mañanas (6–10)', 'win:m')
-      .text('🌆 Tardes (16–21)', 'win:t')
-      .row()
-      .text('Mañana y tarde', 'win:mt')
-      .text('🕐 Todo el día', 'win:all');
+    const kb = windowKeyboard();
     await ctx.reply(t.askWindow(stationName(fromId), stationName(toId)), {
       ...html,
       reply_markup: kb,
@@ -249,14 +252,7 @@ export function createBot(deps: BotDeps): Bot {
   ) {
     // Editing the hours of a saved line watch.
     if (draft.replaceTripId) {
-      const trip = await deps.repo.updateTrip(user.id, draft.replaceTripId, { windows });
-      await deps.repo.setDialog(
-        user.id,
-        trip ? { kind: 'saved', tripId: trip.id, at: now().getTime() } : null,
-      );
-      if (!trip) return void (await ctx.reply(t.noTrips, html));
-      log('line watch hours changed', { pseudonym: user.pseudonym });
-      return void (await ctx.reply(t.windowsUpdated(label(trip), formatWindows(windows)), html));
+      return propose(ctx, user, { op: 'setWindows', tripId: draft.replaceTripId, windows });
     }
     if (draft.weekdays) return saveLine(ctx, user, fromId, toId, windows, draft.weekdays);
     await deps.repo.setDialog(user.id, {
@@ -271,13 +267,22 @@ export function createBot(deps: BotDeps): Bot {
     await ctx.reply(t.askLineDays, { ...html, reply_markup: daysKeyboard(0) });
   }
 
-  async function saveLine(
+  /** All answers in: show what will be saved and wait for "sí". */
+  function saveLine(
     ctx: Context,
     user: User,
     fromId: string,
     toId: string,
     windows: TimeWindow[] | null,
     weekdays: number,
+  ) {
+    return propose(ctx, user, { op: 'saveLine', fromId, toId, windows, weekdays });
+  }
+
+  async function doSaveLine(
+    ctx: Context,
+    user: User,
+    { fromId, toId, windows, weekdays }: Extract<PendingAction, { op: 'saveLine' }>,
   ) {
     const lines = lineScope(deps.timetable(), fromId, toId).lines.join('/');
     const trip = await deps.repo.addTrip(user.id, {
@@ -326,12 +331,7 @@ export function createBot(deps: BotDeps): Bot {
       weekdays: trip.weekdays,
       replaceTripId: trip.id,
     });
-    const kb = new InlineKeyboard()
-      .text('🌅 Mañanas (6–10)', 'win:m')
-      .text('🌆 Tardes (16–21)', 'win:t')
-      .row()
-      .text('Mañana y tarde', 'win:mt')
-      .text('🕐 Todo el día', 'win:all');
+    const kb = windowKeyboard();
     await ctx.reply(t.askWindow(stationName(trip.fromStationId), stationName(trip.toStationId)), {
       ...html,
       reply_markup: kb,
@@ -416,13 +416,29 @@ export function createBot(deps: BotDeps): Bot {
     return null;
   }
 
-  /** Several trains for one route, each on its own days: one saved trip per train. */
-  async function saveTrips(
+  /** Several trains for one route, each on its own days: one saved trip per train (after "sí"). */
+  function saveTrips(
     ctx: Context,
     user: User,
     dialog: TimeDialog,
     items: (PickedTrain & { weekdays: number })[],
   ) {
+    return propose(ctx, user, {
+      op: 'saveTrains',
+      fromId: dialog.fromId,
+      toId: dialog.toId,
+      items,
+      ...(dialog.replaceTripId ? { replaceTripId: dialog.replaceTripId } : {}),
+    });
+  }
+
+  async function doSaveTrains(
+    ctx: Context,
+    user: User,
+    dialog: Extract<PendingAction, { op: 'saveTrains' }>,
+  ) {
+    const { items } = dialog;
+    if (items.length === 1) return doSaveTrip(ctx, user, dialog, items[0]!);
     if (dialog.replaceTripId) await deps.repo.deleteTrip(user.id, dialog.replaceTripId);
     const saved: Trip[] = [];
     for (const item of items) {
@@ -438,7 +454,11 @@ export function createBot(deps: BotDeps): Bot {
       );
     }
     await deps.repo.setDialog(user.id, null);
-    log('trip saved', { pseudonym: user.pseudonym, trains: items.length });
+    log('trip saved', {
+      pseudonym: user.pseudonym,
+      trains: items.length,
+      replaced: !!dialog.replaceTripId,
+    });
     const trips = await deps.repo.listTrips(user.id);
     const hasReturn = trips.some(
       (x) => x.fromStationId === dialog.toId && x.toStationId === dialog.fromId,
@@ -485,12 +505,30 @@ export function createBot(deps: BotDeps): Bot {
     await ctx.reply(t.askWeekdays, { ...html, reply_markup: daysKeyboard(0) });
   }
 
-  async function saveTrip(
+  function saveTrip(
     ctx: Context,
     user: User,
     d: Extract<Dialog, { step: 'weekdays' }>,
     weekdays: number,
   ) {
+    const { line, trainNumber, departureMin } = d;
+    return propose(ctx, user, {
+      op: 'saveTrains',
+      fromId: d.fromId,
+      toId: d.toId,
+      items: [{ line, trainNumber, departureMin, weekdays }],
+      ...(d.replaceTripId ? { replaceTripId: d.replaceTripId } : {}),
+    });
+  }
+
+  async function doSaveTrip(
+    ctx: Context,
+    user: User,
+    a: Extract<PendingAction, { op: 'saveTrains' }>,
+    item: PickedTrain & { weekdays: number },
+  ) {
+    const d = { ...a, ...item };
+    const { weekdays } = item;
     if (d.replaceTripId) await deps.repo.deleteTrip(user.id, d.replaceTripId);
     const trip = await deps.repo.addTrip(user.id, {
       fromStationId: d.fromId,
@@ -512,7 +550,285 @@ export function createBot(deps: BotDeps): Bot {
     );
   }
 
-  async function setDays(ctx: Context, user: User, tripId: string, weekdays: number) {
+  function setDays(ctx: Context, user: User, tripId: string, weekdays: number) {
+    return propose(ctx, user, { op: 'setDays', tripId, weekdays });
+  }
+
+  // ── Human in the loop: show the change, do it only on "sí" ─────────────────────────────────
+
+  function confirmKeyboard(action: PendingAction, id: string): InlineKeyboard {
+    if (action.op === 'deleteTrip') {
+      return new InlineKeyboard().text('🗑️ Sí, quitar', `cf:yes:${id}`).text('No', `cf:no:${id}`);
+    }
+    return new InlineKeyboard()
+      .text('✅ Sí', `cf:yes:${id}`)
+      .text('✏️ Corregir', `cf:fix:${id}`)
+      .text('✖️ Cancelar', `cf:no:${id}`);
+  }
+
+  async function confirmText(user: User, a: PendingAction): Promise<string | null> {
+    const tripLabel = async (id: string) => {
+      const trip = await deps.repo.getTrip(user.id, id);
+      return trip ? label(trip) : null;
+    };
+    switch (a.op) {
+      case 'saveTrains': {
+        const replacing = a.replaceTripId ? await tripLabel(a.replaceTripId) : null;
+        return t.confirmSaveTrains(
+          stationName(a.fromId),
+          stationName(a.toId),
+          a.items.map((i) => ({ line: i.line, time: i.departureMin, weekdays: i.weekdays })),
+          replacing,
+        );
+      }
+      case 'saveLine':
+        return t.confirmSaveLine(
+          lineScope(deps.timetable(), a.fromId, a.toId).lines.join('/'),
+          stationName(a.fromId),
+          stationName(a.toId),
+          formatWindows(a.windows),
+          a.weekdays,
+        );
+      case 'setWindows': {
+        const trip = await tripLabel(a.tripId);
+        return trip && t.confirmSetWindows(trip, formatWindows(a.windows));
+      }
+      case 'setDays': {
+        const trip = await tripLabel(a.tripId);
+        return trip && t.confirmSetDays(trip, a.weekdays);
+      }
+      case 'deleteTrip': {
+        const trip = await tripLabel(a.tripId);
+        return trip && t.confirmDeleteTrip(trip);
+      }
+    }
+  }
+
+  async function propose(ctx: Context, user: User, action: PendingAction) {
+    const text = await confirmText(user, action);
+    if (!text) {
+      await deps.repo.setDialog(user.id, null);
+      return void (await ctx.reply(t.noTrips, html));
+    }
+    const id = Math.random().toString(36).slice(2, 8);
+    await deps.repo.setDialog(user.id, { kind: 'confirm', id, action });
+    log('confirm proposed', { pseudonym: user.pseudonym, op: action.op });
+    await ctx.reply(text, { ...html, reply_markup: confirmKeyboard(action, id) });
+  }
+
+  async function execute(ctx: Context, user: User, a: PendingAction) {
+    log('confirm accepted', { pseudonym: user.pseudonym, op: a.op });
+    switch (a.op) {
+      case 'saveTrains':
+        return doSaveTrains(ctx, user, a);
+      case 'saveLine':
+        return doSaveLine(ctx, user, a);
+      case 'setDays':
+        return doSetDays(ctx, user, a.tripId, a.weekdays);
+      case 'setWindows': {
+        const trip = await deps.repo.updateTrip(user.id, a.tripId, { windows: a.windows });
+        await deps.repo.setDialog(
+          user.id,
+          trip ? { kind: 'saved', tripId: trip.id, at: now().getTime() } : null,
+        );
+        if (!trip) return void (await ctx.reply(t.noTrips, html));
+        log('line watch hours changed', { pseudonym: user.pseudonym });
+        return void (await ctx.reply(
+          t.windowsUpdated(label(trip), formatWindows(a.windows)),
+          html,
+        ));
+      }
+      case 'deleteTrip': {
+        const ok = await deps.repo.deleteTrip(user.id, a.tripId);
+        await deps.repo.setDialog(user.id, null);
+        // Observability: a trip vanishing from the DB must be explainable from the log.
+        log('trip deleted', { pseudonym: user.pseudonym, ok });
+        return void (await ctx.reply(ok ? t.tripDeleted : t.noTrips, html));
+      }
+    }
+  }
+
+  async function cancelPending(ctx: Context, user: User, a: PendingAction) {
+    log('confirm cancelled', { pseudonym: user.pseudonym, op: a.op });
+    await deps.repo.setDialog(user.id, null);
+    await ctx.reply(t.confirmCancelled, html);
+  }
+
+  /** "Corregir": which part? Edits of one field go straight to that field. */
+  async function offerFix(ctx: Context, user: User, d: Extract<Dialog, { kind: 'confirm' }>) {
+    const a = d.action;
+    if (a.op === 'setDays' || a.op === 'setWindows') return fix(ctx, user, a, 'time');
+    if (a.op === 'deleteTrip') return cancelPending(ctx, user, a);
+    const kb = new InlineKeyboard()
+      .text(a.op === 'saveLine' ? '🚉 Tramo' : '🚉 Estaciones', `cfx:st:${d.id}`)
+      .text(
+        a.op === 'saveLine' ? '🕐 Horas' : a.items.length > 1 ? '🕐 Trenes' : '🕐 Tren',
+        `cfx:time:${d.id}`,
+      );
+    if (a.op === 'saveLine' || a.items.length === 1) kb.text('📅 Días', `cfx:days:${d.id}`);
+    kb.row().text('✖️ Cancelar', `cf:no:${d.id}`);
+    await ctx.reply(t.whatToFix, { ...html, reply_markup: kb });
+  }
+
+  /** Goes back to the step that sets this part, keeping every other answer. */
+  async function fix(ctx: Context, user: User, a: PendingAction, what: string) {
+    log('confirm fixed', { pseudonym: user.pseudonym, op: a.op, what });
+    if (a.op === 'setDays') {
+      const trip = await deps.repo.getTrip(user.id, a.tripId);
+      if (!trip) return void (await ctx.reply(t.noTrips, html));
+      await deps.repo.setDialog(user.id, { kind: 'days', tripId: trip.id, selected: 0 });
+      return void (await ctx.reply(t.askEditDays(label(trip)), {
+        ...html,
+        reply_markup: daysKeyboard(0),
+      }));
+    }
+    if (a.op === 'setWindows') {
+      const trip = await deps.repo.getTrip(user.id, a.tripId);
+      return trip ? editWindows(ctx, user, trip) : void (await ctx.reply(t.noTrips, html));
+    }
+    if (a.op === 'deleteTrip') return cancelPending(ctx, user, a);
+    const single = a.op === 'saveTrains' && a.items.length === 1 ? a.items[0]! : null;
+    const weekdays = a.op === 'saveLine' ? a.weekdays : single?.weekdays;
+    const replace =
+      a.op === 'saveTrains' && a.replaceTripId ? { replaceTripId: a.replaceTripId } : {};
+    if (what === 'st') {
+      const base: TripDraft =
+        a.op === 'saveLine'
+          ? { mode: 'line', windows: a.windows, weekdays: a.weekdays }
+          : { mode: 'train', ...replace, ...(weekdays ? { weekdays } : {}) };
+      return startTrip(ctx, user, '', base);
+    }
+    if (what === 'days') {
+      if (a.op === 'saveLine') {
+        await deps.repo.setDialog(user.id, {
+          kind: 'trip',
+          step: 'lineDays',
+          fromId: a.fromId,
+          toId: a.toId,
+          mode: 'line',
+          windows: a.windows,
+          selected: 0,
+        });
+        return void (await ctx.reply(t.askLineDays, { ...html, reply_markup: daysKeyboard(0) }));
+      }
+      if (single) {
+        await deps.repo.setDialog(user.id, {
+          kind: 'trip',
+          step: 'weekdays',
+          fromId: a.fromId,
+          toId: a.toId,
+          line: single.line,
+          trainNumber: single.trainNumber,
+          departureMin: single.departureMin,
+          ...replace,
+          selected: 0,
+        });
+        return void (await ctx.reply(t.askWeekdays, { ...html, reply_markup: daysKeyboard(0) }));
+      }
+    }
+    // The train (or the hours of a line watch).
+    if (a.op === 'saveLine') {
+      await deps.repo.setDialog(user.id, {
+        kind: 'trip',
+        step: 'window',
+        fromId: a.fromId,
+        toId: a.toId,
+        mode: 'line',
+        weekdays: a.weekdays,
+      });
+      return void (await ctx.reply(t.askWindow(stationName(a.fromId), stationName(a.toId)), {
+        ...html,
+        reply_markup: windowKeyboard(),
+      }));
+    }
+    await deps.repo.setDialog(user.id, {
+      kind: 'trip',
+      step: 'time',
+      fromId: a.fromId,
+      toId: a.toId,
+      ...replace,
+      ...(weekdays ? { weekdays } : {}),
+    });
+    await ctx.reply(t.askTime(stationName(a.fromId), stationName(a.toId)), html);
+  }
+
+  /** A typed answer to "¿Está bien?": sí, no, or the correction itself ("mejor a las 8"). */
+  async function confirmStep(
+    ctx: Context,
+    user: User,
+    d: Extract<Dialog, { kind: 'confirm' }>,
+    text: string,
+  ) {
+    const a = d.action;
+    const n = normalizeText(text)
+      .replace(/[^a-z0-9' ]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (YES.test(n) || /^\s*(?:👍|👌|✅)+\s*$/u.test(text)) return execute(ctx, user, a);
+    if (/^(?:no|nope|non)$/.test(n)) {
+      return a.op === 'deleteTrip' ? cancelPending(ctx, user, a) : offerFix(ctx, user, d);
+    }
+    const asks = /\?/.test(text);
+    if (!asks && a.op !== 'deleteTrip') {
+      // A correction typed straight away: apply it and ask again.
+      const days = parseWeekdays(text);
+      if (a.op === 'saveLine' || a.op === 'setWindows') {
+        const w = windowsOf(text);
+        if (w && a.op === 'saveLine') {
+          return propose(ctx, user, {
+            ...a,
+            windows: w.windows,
+            weekdays: w.weekdays ?? a.weekdays,
+          });
+        }
+        if (w) return propose(ctx, user, { ...a, windows: w.windows });
+        if (days !== null && a.op === 'saveLine') {
+          return propose(ctx, user, { ...a, weekdays: days });
+        }
+      }
+      if (a.op === 'setDays' && days !== null) return propose(ctx, user, { ...a, weekdays: days });
+      if (a.op === 'saveTrains') {
+        const req = parseTripRequest(text);
+        const minutes = req.minutes ?? parseTimeOfDay(text);
+        const single = a.items.length === 1 ? a.items[0]! : null;
+        if (minutes !== null) {
+          const weekdays = days ?? single?.weekdays;
+          return afterTime(
+            ctx,
+            user,
+            {
+              kind: 'trip',
+              step: 'time',
+              fromId: a.fromId,
+              toId: a.toId,
+              ...(a.replaceTripId ? { replaceTripId: a.replaceTripId } : {}),
+              ...(weekdays ? { weekdays } : {}),
+            },
+            minutes,
+          );
+        }
+        if (days !== null && single) {
+          return propose(ctx, user, { ...a, items: [{ ...single, weekdays: days }] });
+        }
+      }
+      // Other stations: start over with them, keeping the rest.
+      if (a.op === 'saveTrains' || a.op === 'saveLine') {
+        const route = resolveRoute(stations(), parseTripRequest(text).route, deps.network);
+        if (route) {
+          const base: TripDraft =
+            a.op === 'saveLine'
+              ? { mode: 'line', windows: a.windows, weekdays: a.weekdays }
+              : { mode: 'train', ...(a.replaceTripId ? { replaceTripId: a.replaceTripId } : {}) };
+          return startTrip(ctx, user, text, base);
+        }
+      }
+    }
+    if (asks || looksLikeQuestion(text)) return toAgent(ctx, user, text, t.stillPending);
+    miss(user, 'confirm', 'unclear');
+    await ctx.reply(t.confirmUnclear, { ...html, reply_markup: confirmKeyboard(a, d.id) });
+  }
+
+  async function doSetDays(ctx: Context, user: User, tripId: string, weekdays: number) {
     const trip = await deps.repo.updateTrip(user.id, tripId, { weekdays });
     // Keep listening for a few more edits ("y mejor de 8 a 10").
     await deps.repo.setDialog(
@@ -539,10 +855,10 @@ export function createBot(deps: BotDeps): Bot {
     );
   }
 
-  async function startTrip(ctx: Context, user: User, text = '') {
-    await deps.repo.setDialog(user.id, { kind: 'trip', step: 'from' });
+  async function startTrip(ctx: Context, user: User, text = '', base: TripDraft = {}) {
+    await deps.repo.setDialog(user.id, { kind: 'trip', step: 'from', ...base });
     if (text.trim()) {
-      const handled = await fromStep(ctx, user, text);
+      const handled = await fromStep(ctx, user, text, base);
       if (handled) return;
     }
     await ctx.reply(t.ASK_FROM, html);
@@ -566,8 +882,14 @@ export function createBot(deps: BotDeps): Bot {
     // Hours without a train time ("por las mañanas") mean a line watch too.
     if (req.mode === 'line' || (req.windows !== null && req.minutes === null)) draft.mode = 'line';
     const route = resolveRoute(stations(), req.route, deps.network);
-    // "la R2 Sud" alone: which section?
-    if (!route && req.line && !req.route.trim()) {
+    // "la R2 Sud" alone, or "quiero darle seguimiento a la línea R4": which section?
+    const leftover = req.route.trim();
+    if (
+      !route &&
+      req.line &&
+      !/\?/.test(text) && // "¿hay retrasos en la R2?" is a question, not a line to follow
+      (!leftover || !resolveStation(stations(), leftover, deps.network))
+    ) {
       await deps.repo.setDialog(user.id, { kind: 'trip', step: 'from', ...draft, mode: 'line' });
       await ctx.reply(t.askSectionForLine(req.line), html);
       return true;
@@ -671,12 +993,20 @@ export function createBot(deps: BotDeps): Bot {
       } else await ctx.reply(t.deleteCancelled, html);
       return;
     }
+    if (kind === 'cf' || kind === 'cfx') {
+      await ctx.editMessageReplyMarkup().catch(() => {});
+      if (dialog?.kind !== 'confirm' || dialog.id !== b) {
+        return void (await ctx.reply(t.confirmStale, html));
+      }
+      if (kind === 'cfx') return fix(ctx, user, dialog.action, a ?? 'time');
+      if (a === 'yes') return execute(ctx, user, dialog.action);
+      if (a === 'fix') return offerFix(ctx, user, dialog);
+      return cancelPending(ctx, user, dialog.action);
+    }
     if (kind === 'newtrip') return startTrip(ctx, user);
     if (kind === 'del' && a) {
-      const ok = await deps.repo.deleteTrip(user.id, a);
       await ctx.editMessageReplyMarkup().catch(() => {});
-      await ctx.reply(ok ? t.tripDeleted : t.noTrips, html);
-      return;
+      return propose(ctx, user, { op: 'deleteTrip', tripId: a });
     }
     if ((kind === 'days' || kind === 'time' || kind === 'ret') && a) {
       const trip = await deps.repo.getTrip(user.id, a);
@@ -721,7 +1051,9 @@ export function createBot(deps: BotDeps): Bot {
       await ctx.editMessageReplyMarkup().catch(() => {});
       if (a === 'no')
         return void (await ctx.reply(t.deleteCancelled.replace('borrado', 'cambiado'), html));
-      return setDays(ctx, user, a, Number(b));
+      // Already a confirmation: the message names the days and the user tapped the trip.
+      log('confirm accepted', { pseudonym: user.pseudonym, op: 'setDays' });
+      return doSetDays(ctx, user, a, Number(b));
     }
     if (kind === 'st' && b && dialog?.kind === 'trip') {
       const s = deps.timetable().stations.get(b);
@@ -800,6 +1132,10 @@ export function createBot(deps: BotDeps): Bot {
     const { user } = await userOf(ctx);
     let dialog = user.dialog as Dialog | null;
 
+    if (dialog?.kind === 'confirm') {
+      if (isCancel(text)) return cancelPending(ctx, user, dialog.action);
+      return confirmStep(ctx, user, dialog, text);
+    }
     if (dialog && isCancel(text)) {
       await deps.repo.setDialog(user.id, null);
       return void (await ctx.reply(t.dialogCancelled, html));
@@ -1031,9 +1367,15 @@ export function createBot(deps: BotDeps): Bot {
       }
     }
     // "guarda mi tren de Gavà a Sants a las 8": the trip dialog, already filled in.
-    if (SAVE_INTENT.test(normalizeText(text))) {
-      const route = resolveRoute(stations(), parseTripRequest(text).route, deps.network);
-      if (route) return startTrip(ctx, user, text);
+    // "quiero darle seguimiento a la línea R4", "vigílame la R2 Sud de Gavà a Sants": the trip
+    // dialog, already filled in. A question about a line ("¿cómo va la R4?") stays with the agent.
+    const norm = normalizeText(text);
+    const asks =
+      /\?/.test(text) && !/\b(?:puedes|podrias|pots|podries|can you|could you)\b/.test(norm);
+    if (!asks && (SAVE_INTENT.test(norm) || WATCH_INTENT.test(norm))) {
+      const req = parseTripRequest(text);
+      const route = resolveRoute(stations(), req.route, deps.network);
+      if (route || req.line) return startTrip(ctx, user, text);
     }
     return toAgent(ctx, user, text);
   });
@@ -1047,6 +1389,14 @@ export function createBot(deps: BotDeps): Bot {
 
 const SAVE_INTENT =
   /^(?:guarda|guardar|guardame|apunta|apuntame|anade|desa|desam|save|vigila|vigilame|avisame|avisam|sigue|seguir|segueix|follow|monitoriza|quiero seguir|vull seguir)\b|\bmi (?:tren|trayecto|linea) (?:es|habitual)\b/;
+
+/** "sí", "vale, guárdalo", "perfecto gracias", "d'acord": a yes to the pending change. */
+const YES =
+  /^(?:(?:si|s|sip|vale|ok|okay|okey|oki|correcto|perfecto|exacto|eso es|eso|confirmo|confirmado|confirmar|guarda|guardalo|guardar|hazlo|adelante|dale|venga|claro|genial|bien|esta bien|todo bien|de acuerdo|yes|y|yep|yeah|sure|correct|right|d'acord|dacord|d acord|endavant|fet|molt be|perfecte)\s*)+(?:gracias|por favor|please|thanks|merci|grcs)?$/;
+
+/** Asking to be kept informed, anywhere in the message (F17: "quiero darle seguimiento a…"). */
+const WATCH_INTENT =
+  /\b(?:seguimiento|seguiment|seguir|sigue|segueix|vigila|vigilar|vigilame|vigilam|monitoriza|monitorizar|controla|controlar|avisame|avisarme|avisam|avisa ?me|notificame|alertame|follow|track|watch|keep an eye|keep me posted)\b/;
 
 export const BOT_COMMANDS = [
   { command: 'viaje', description: 'Guardar un trayecto habitual' },

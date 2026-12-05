@@ -24,6 +24,12 @@ describe('bot', () => {
   let sent: Sent[];
   let bot: ReturnType<typeof createBot>;
   const asked: string[] = [];
+  /** Human in the loop: tap «Sí» on the pending "¿Está bien?". */
+  const confirm = async () => {
+    const yes = lastButtons(sent).find((b) => b.data.startsWith('cf:yes:'));
+    expect(yes, 'a confirmation was asked').toBeDefined();
+    await bot.handleUpdate(callbackUpdate(yes!.data));
+  };
 
   beforeEach(async () => {
     repo = new Repo(await testDb());
@@ -84,6 +90,12 @@ describe('bot', () => {
     ]);
 
     await bot.handleUpdate(callbackUpdate('wd:31'));
+    // Nothing saved until the user says yes.
+    expect(texts(sent).at(-1)).toMatch(
+      /Voy a guardar:.*R2S de las 07:32.*lunes a viernes.*Está bien/s,
+    );
+    expect(await repo.db.select().from(schema.trips)).toHaveLength(0);
+    await confirm();
     expect(texts(sent).at(-1)).toMatch(/Guardado: <b>R2S de las 07:32<\/b>.*lunes a viernes/s);
 
     const [user] = await repo.db.select().from(schema.users);
@@ -176,7 +188,10 @@ describe('bot', () => {
     await bot.handleUpdate(textUpdate('7:30'));
     await bot.handleUpdate(callbackUpdate('tr:R2S:28015:452'));
     await bot.handleUpdate(callbackUpdate('wd:31'));
+    await confirm();
     await bot.handleUpdate(textUpdate('Lunes a miércoles'));
+    expect(texts(sent).at(-1)).toMatch(/Voy a cambiar los días .* a <b>de lunes a miércoles/);
+    await bot.handleUpdate(textUpdate('sí'));
     expect(texts(sent).at(-1)).toMatch(/Hecho: .* queda <b>de lunes a miércoles<\/b>/);
     const [user] = await repo.db.select().from(schema.users);
     expect((await repo.listTrips(user!.id))[0]!.weekdays).toBe(7);
@@ -194,6 +209,7 @@ describe('bot', () => {
       data: 'wd:5',
     });
     await bot.handleUpdate(textUpdate('L, X y V'));
+    await confirm();
     expect(texts(sent).at(-1)).toMatch(/Guardado: .*<b>los lunes, miércoles y viernes<\/b>/s);
   });
 
@@ -203,6 +219,7 @@ describe('bot', () => {
     );
     expect(texts(sent).at(-1)).toMatch(/Castelldefels → Barcelona-Sants<\/b> cerca de las 07:30/);
     await bot.handleUpdate(callbackUpdate('tr:R2S:28015:452'));
+    await confirm();
     expect(texts(sent).at(-1)).toMatch(/Guardado: .*<b>de lunes a jueves<\/b>/s);
     expect(asked.some((q) => q.startsWith('guarda mi tren'))).toBe(false);
   });
@@ -229,6 +246,7 @@ describe('bot', () => {
   it('offers the return trip, and says so when it has no direct train', async () => {
     await bot.handleUpdate(textUpdate('/viaje castelldefels a sants 7:30 L-V'));
     await bot.handleUpdate(callbackUpdate('tr:R2S:28015:452'));
+    await confirm();
     const ret = lastButtons(sent).find((b) => b.data.startsWith('ret:'))!;
     await bot.handleUpdate(callbackUpdate(ret.data));
     expect(texts(sent).at(-1)).toMatch(
@@ -242,11 +260,53 @@ describe('bot', () => {
     await bot.handleUpdate(
       textUpdate('De lunes a miércoles cojo el primero, jueves y viernes el segundo'),
     );
+    expect(texts(sent).at(-1)).toMatch(/Voy a guardar:\n🚆 .*\n🚆 /);
+    await confirm();
     expect(texts(sent).at(-1)).toMatch(/Guardados 2 trenes/);
     const [user] = await repo.db.select().from(schema.users);
     const trips = await repo.listTrips(user!.id);
     expect(trips.map((t) => t.weekdays).sort((a, b) => a - b)).toEqual([7, 24]);
     expect(trips[0]!.trainNumber).not.toBe(trips[1]!.trainNumber);
     expect(asked.some((q) => q.startsWith('De lunes a miércoles cojo'))).toBe(false);
+  });
+
+  it('human in the loop: a correction, a cancel, a stale button and a removal all wait for "sí"', async () => {
+    const trips = async () => repo.db.select().from(schema.trips);
+    await bot.handleUpdate(textUpdate('/viaje castelldefels a sants 7:30 L-V'));
+    await bot.handleUpdate(callbackUpdate('tr:R2S:28015:452'));
+    const first = lastButtons(sent).find((b) => b.data.startsWith('cf:yes:'))!;
+    // A typed correction replaces the proposal and asks again.
+    await bot.handleUpdate(textUpdate('no, solo de lunes a jueves'));
+    expect(texts(sent).at(-1)).toMatch(/Voy a guardar:.*<b>de lunes a jueves<\/b>/s);
+    // The «Sí» of the first proposal is stale: it must not save L-V.
+    await bot.handleUpdate(callbackUpdate(first.data));
+    expect(texts(sent).at(-1)).toMatch(/propuesta anterior/);
+    expect(await trips()).toHaveLength(0);
+    // Something unclear: ask again, save nothing.
+    await bot.handleUpdate(textUpdate('hmm'));
+    expect(texts(sent).at(-1)).toMatch(/No he entendido si lo hago/);
+    await bot.handleUpdate(textUpdate('vale, guárdalo'));
+    expect(await trips()).toMatchObject([{ weekdays: 15 }]);
+
+    // Removing a trip asks first; «No» keeps it.
+    await bot.handleUpdate(textUpdate('/mis_viajes'));
+    const del = lastButtons(sent).find((b) => b.data.startsWith('del:'))!;
+    await bot.handleUpdate(callbackUpdate(del.data));
+    expect(texts(sent).at(-1)).toMatch(/Voy a quitar el R2S de las 07:32/);
+    await bot.handleUpdate(callbackUpdate(lastButtons(sent).find((b) => b.text === 'No')!.data));
+    expect(texts(sent).at(-1)).toMatch(/no he cambiado nada/);
+    expect(await trips()).toHaveLength(1);
+    await bot.handleUpdate(callbackUpdate(del.data));
+    await confirm();
+    expect(texts(sent).at(-1)).toMatch(/Trayecto quitado/);
+    expect(await trips()).toHaveLength(0);
+
+    // Cancelar on a new proposal writes nothing.
+    await bot.handleUpdate(textUpdate('/viaje castelldefels a sants 7:30 L-V'));
+    await bot.handleUpdate(callbackUpdate('tr:R2S:28015:452'));
+    await bot.handleUpdate(
+      callbackUpdate(lastButtons(sent).find((b) => b.data.startsWith('cf:no:'))!.data),
+    );
+    expect(await trips()).toHaveLength(0);
   });
 });

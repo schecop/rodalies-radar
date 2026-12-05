@@ -27,7 +27,21 @@ export interface CardInput {
   now: Date;
 }
 
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+/**
+ * Shortens an alert at a sentence end, so a cut never flips its meaning (F19: "Sin servicio… se
+ * realiza mediante los servicios…" hid "de la línea R4"). Mid-sentence only if the first sentence
+ * alone is too long.
+ */
+export function clip(s: string, n: number): string {
+  if (s.length <= n) return s;
+  let out = '';
+  for (const sentence of s.match(/[^.!?]+[.!?]+(?:\s+|$)|[^.!?]+$/g) ?? [s]) {
+    if ((out + sentence).trimEnd().length > n - 2) break;
+    out += sentence;
+  }
+  out = out.trimEnd();
+  return out ? `${out} (…)` : `${s.slice(0, n - 1).trimEnd()}…`;
+}
 
 export function statusText(live: LiveState, d: LiveDeparture): string {
   switch (live.kind) {
@@ -68,7 +82,7 @@ export function renderCard(c: CardInput): string {
   lines.push(statusText(d.live, d));
   for (const a of c.liveIncidents)
     lines.push(`⚠️ <b>Incidencia en tu tramo:</b> ${esc(clip(a.text, 280))}`);
-  for (const a of c.plannedNotices) lines.push(`🚧 ${esc(clip(a.text, 160))}`);
+  for (const a of c.plannedNotices) lines.push(`🚧 ${esc(clip(a.text, 320))}`);
   if (c.next.length) {
     lines.push(
       `Siguientes: ${c.next.map((n) => `${formatMadridTime(n.departsAt)} ${esc(n.trip.line)}${shortLive(n)}`).join(' · ')}`,
@@ -168,6 +182,8 @@ function healthText(h: SectionHealth | null, downSince: Date | null): string {
     return `🔴 <b>El tramo va mal:</b> ${healthCounts(h)}.`;
   }
   if (h.late || h.cancelled) return `🟡 Algún retraso: ${healthCounts(h)}.`;
+  // F18: "en hora" next to a +8 train read as a contradiction.
+  if (h.worstDelayMin >= 5) return `🟡 Retrasos leves (hasta +${h.worstDelayMin} min).`;
   return `✅ Trenes en hora (${h.live} con datos en vivo).`;
 }
 
@@ -187,7 +203,7 @@ export function renderLineCard(c: LineCardInput): string {
   for (const a of c.liveIncidents)
     lines.push(`⚠️ <b>Incidencia en tu tramo:</b> ${esc(clip(a.text, 280))}`);
   if (c.health && c.liveIncidents.length === 0) lines.push('Sin incidencias en tu tramo ahora.');
-  for (const a of c.plannedNotices) lines.push(`🚧 ${esc(clip(a.text, 160))}`);
+  for (const a of c.plannedNotices) lines.push(`🚧 ${esc(clip(a.text, 320))}`);
   lines.push(departuresLine(c.bName, c.there));
   lines.push(departuresLine(c.aName, c.back));
   const updated = formatMadridTime(c.now.getTime());

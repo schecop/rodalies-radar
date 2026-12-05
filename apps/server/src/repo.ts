@@ -76,7 +76,32 @@ export type Dialog =
   /** Changing the days of a saved trip. */
   | { kind: 'days'; tripId: string; selected: number }
   /** Just saved a trip: for a while, "lunes a miércoles" or "mejor a las 8" edits it. */
-  | { kind: 'saved'; tripId: string; at: number };
+  | { kind: 'saved'; tripId: string; at: number }
+  /**
+   * Human in the loop: every write to a user's data is shown first and done only on "sí".
+   * `id` ties the buttons to this proposal, so a stale "Sí" from an older message does nothing.
+   */
+  | { kind: 'confirm'; id: string; action: PendingAction };
+
+/** A change to the user's data, waiting for their "sí". */
+export type PendingAction =
+  | {
+      op: 'saveTrains';
+      fromId: string;
+      toId: string;
+      items: (PickedTrain & { weekdays: number })[];
+      replaceTripId?: string;
+    }
+  | {
+      op: 'saveLine';
+      fromId: string;
+      toId: string;
+      windows: { start: number; end: number }[] | null;
+      weekdays: number;
+    }
+  | { op: 'setWindows'; tripId: string; windows: { start: number; end: number }[] | null }
+  | { op: 'setDays'; tripId: string; weekdays: number }
+  | { op: 'deleteTrip'; tripId: string };
 
 export class Repo {
   constructor(readonly db: Db) {}
