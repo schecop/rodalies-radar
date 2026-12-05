@@ -10,6 +10,7 @@ import { sql } from 'drizzle-orm';
 import {
   bigint,
   boolean,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -149,4 +150,32 @@ export const questions = pgTable(
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('questions_at_idx').on(t.at)],
+);
+
+/**
+ * One row per agent turn: the cost ledger (daily spend cap), latency and outcome for the
+ * dashboard. No message text here: questions and answers live only in the traces (pseudonymous).
+ */
+export const agentTurns = pgTable(
+  'agent_turns',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    pseudonym: text('pseudonym').notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    model: text('model').notNull(),
+    /** ok | max_iterations | refusal | error | capped_user | capped_global */
+    outcome: text('outcome').notNull(),
+    llmCalls: smallint('llm_calls').notNull().default(0),
+    /** Tool names in call order, with "!" appended when the tool returned an error. */
+    tools: jsonb('tools').$type<string[]>().notNull().default([]),
+    inputTokens: integer('input_tokens').notNull().default(0),
+    outputTokens: integer('output_tokens').notNull().default(0),
+    cacheReadTokens: integer('cache_read_tokens').notNull().default(0),
+    cacheWriteTokens: integer('cache_write_tokens').notNull().default(0),
+    costUsd: doublePrecision('cost_usd').notNull().default(0),
+    latencyMs: integer('latency_ms'),
+    traceId: text('trace_id'),
+    error: text('error'),
+  },
+  (t) => [index('agent_turns_at_idx').on(t.at)],
 );

@@ -1,0 +1,428 @@
+/**
+ * The chat agent: a hand-written tool loop over LLMClient (no framework), with the tools from
+ * packages/core. Every turn is one trace (OpenTelemetry → Langfuse) with a child per LLM call and
+ * per tool call, and one row in agent_turns (the cost ledger behind the spend caps).
+ *
+ * Cost guards, in order: a per-user daily turn cap, a global daily USD cap, a max number of loop
+ * iterations, a small max_tokens, and a short history (last few exchanges, text only).
+ */
+import {
+  AGENT_TOOLS,
+  formatMinutes,
+  madridClock,
+  resolveStation,
+  runTool,
+  type Network,
+  type SavedTripInfo,
+  type Timetable,
+  type ToolContext,
+} from '@rodalies-radar/core';
+import { SpanStatusCode, trace, type Span } from '@opentelemetry/api';
+import { esc } from '../bot/texts.ts';
+import type { Repo, User } from '../repo.ts';
+import type { FeedView } from '../watcher.ts';
+import {
+  addUsage,
+  costUsd,
+  ZERO_USAGE,
+  type LLMClient,
+  type LLMMessage,
+  type LLMUsage,
+} from './llm.ts';
+import { SYSTEM_PROMPT } from './prompt.ts';
+
+export interface AgentConfig {
+  model: string;
+  effort?: 'low' | 'medium' | 'high';
+  maxTokens: number;
+  maxIterations: number;
+  /** Turns per user per rolling 24 h. */
+  userDailyTurns: number;
+  /** USD for everyone since Madrid midnight. */
+  globalDailyUsd: number;
+  /** Exchanges (question + answer) kept as context, and for how long. */
+  historyExchanges: number;
+  historyTtlMs: number;
+}
+
+export const DEFAULT_AGENT_CONFIG: AgentConfig = {
+  model: 'claude-haiku-5-5',
+  effort: 'low',
+  maxTokens: 700,
+  maxIterations: 5,
+  userDailyTurns: 40,
+  globalDailyUsd: 1,
+  historyExchanges: 3,
+  historyTtlMs: 30 * 60_000,
+};
+
+export interface AgentDeps {
+  llm: LLMClient;
+  repo: Repo;
+  network: Network;
+  timetable: () => Timetable;
+  feed: () => FeedView;
+  config?: Partial<AgentConfig>;
+  now?: () => Date;
+  log?: (message: string, extra?: Record<string, unknown>) => void;
+}
+
+export interface AgentAnswer {
+  /** Telegram HTML. */
+  html: string;
+  outcome: 'ok' | 'max_iterations' | 'refusal' | 'error' | 'capped_user' | 'capped_global';
+  tools: string[];
+  llmCalls: number;
+  usage: LLMUsage;
+  costUsd: number;
+  latencyMs: number;
+  traceId: string | null;
+}
+
+const TEXTS = {
+  cappedUser:
+    'Has hecho muchas preguntas hoy; mañana vuelvo a responder. Los avisos de tu tren siguen funcionando.',
+  cappedGlobal:
+    'Hoy he llegado a mi límite de preguntas (es un proyecto personal y gratuito). Los avisos de tu tren siguen funcionando; mañana vuelvo a responder.',
+  error:
+    'No he podido responder ahora (fallo del modelo de IA). Los avisos de tu tren siguen funcionando. Prueba en un momento.',
+  maxIterations:
+    'No he conseguido una respuesta fiable a eso. ¿Puedes concretar estaciones y hora? Ej.: «próximos trenes de Gavà a Sants».',
+  refusal: 'No puedo ayudar con eso. Pregúntame por trenes de Rodalies, horarios o incidencias.',
+};
+
+const WEEKDAY_ES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const tracer = trace.getTracer('rodalies-radar.agent');
+
+export class Agent {
+  private readonly config: AgentConfig;
+  private readonly history = new Map<string, { at: number; messages: LLMMessage[] }>();
+  private readonly now: () => Date;
+  private readonly log: NonNullable<AgentDeps['log']>;
+
+  constructor(private readonly deps: AgentDeps) {
+    this.config = { ...DEFAULT_AGENT_CONFIG, ...deps.config };
+    this.now = deps.now ?? (() => new Date());
+    this.log = deps.log ?? (() => {});
+  }
+
+  /** Forget a user's context (after /borrar). */
+  forget(pseudonym: string): void {
+    this.history.delete(pseudonym);
+  }
+
+  async ask({ user, text }: { user: User; text: string }): Promise<AgentAnswer> {
+    return tracer.startActiveSpan('agent.turn', async (span) => {
+      const started = Date.now();
+      setTraceAttrs(span, user.pseudonym);
+      span.setAttributes({
+        'langfuse.trace.name': 'chat',
+        'langfuse.observation.type': 'agent',
+        'langfuse.observation.input': JSON.stringify(text),
+        'langfuse.trace.metadata.network': this.deps.network.id,
+      });
+      const traceId = span.spanContext().traceId;
+      let answer: AgentAnswer;
+      try {
+        answer = await this.turn(user, text, span, started, traceId);
+      } catch (error) {
+        // Never surface an exception to the user: answer, log, and mark the trace as failed.
+        span.recordException(error as Error);
+        span.setStatus({ code: SpanStatusCode.ERROR, message: String(error) });
+        this.log('agent error', { pseudonym: user.pseudonym, error: String(error) });
+        answer = {
+          html: esc(TEXTS.error),
+          outcome: 'error',
+          tools: [],
+          llmCalls: 0,
+          usage: ZERO_USAGE,
+          costUsd: 0,
+          latencyMs: Date.now() - started,
+          traceId,
+        };
+        await this.record(user, answer, String(error)).catch(() => {});
+      }
+      span.setAttributes({
+        'langfuse.observation.output': JSON.stringify(answer.html),
+        'langfuse.trace.metadata.outcome': answer.outcome,
+        'langfuse.trace.tags': [answer.outcome],
+        'agent.cost_usd': answer.costUsd,
+      });
+      span.end();
+      return answer;
+    });
+  }
+
+  private async turn(
+    user: User,
+    text: string,
+    span: Span,
+    started: number,
+    traceId: string,
+  ): Promise<AgentAnswer> {
+    const now = this.now();
+    const capped = await this.capped(user, now);
+    if (capped) {
+      const answer: AgentAnswer = {
+        html: esc(capped === 'capped_user' ? TEXTS.cappedUser : TEXTS.cappedGlobal),
+        outcome: capped,
+        tools: [],
+        llmCalls: 0,
+        usage: ZERO_USAGE,
+        costUsd: 0,
+        latencyMs: Date.now() - started,
+        traceId,
+      };
+      await this.record(user, answer);
+      return answer;
+    }
+
+    const tt = this.deps.timetable();
+    const feed = this.deps.feed();
+    const ctx: ToolContext = {
+      timetable: tt,
+      network: this.deps.network,
+      snapshot: feed.downSince ? null : feed.snapshot,
+      feedDownSince: feed.downSince?.getTime() ?? null,
+      now,
+      myTrips: await this.myTrips(user, tt),
+    };
+
+    const past = this.history.get(user.pseudonym);
+    const messages: LLMMessage[] =
+      past && now.getTime() - past.at < this.config.historyTtlMs ? [...past.messages] : [];
+    messages.push({
+      role: 'user',
+      content: [{ type: 'text', text: `${clockLine(now)}\n${text}` }],
+    });
+    const firstNew = messages.length - 1;
+
+    let usage = ZERO_USAGE;
+    let llmCalls = 0;
+    const tools: string[] = [];
+    let reply: string | null = null;
+    let outcome: AgentAnswer['outcome'] = 'max_iterations';
+
+    for (let i = 0; i < this.config.maxIterations; i++) {
+      const response = await tracer.startActiveSpan(`llm.${this.deps.llm.provider}`, async (s) => {
+        setTraceAttrs(s, user.pseudonym);
+        s.setAttributes({
+          'langfuse.observation.type': 'generation',
+          'langfuse.observation.model.name': this.config.model,
+          'langfuse.observation.input': JSON.stringify(messages.slice(firstNew)),
+          'langfuse.observation.model.parameters': JSON.stringify({
+            max_tokens: this.config.maxTokens,
+            effort: this.config.effort ?? null,
+          }),
+        });
+        try {
+          const r = await this.deps.llm.complete({
+            model: this.config.model,
+            system: SYSTEM_PROMPT,
+            tools: AGENT_TOOLS.map(({ name, description, inputSchema }) => ({
+              name,
+              description,
+              inputSchema,
+            })),
+            messages,
+            maxTokens: this.config.maxTokens,
+            ...(this.config.effort ? { effort: this.config.effort } : {}),
+          });
+          s.setAttributes({
+            'langfuse.observation.output': JSON.stringify(r.content),
+            'langfuse.observation.usage_details': JSON.stringify({
+              input: r.usage.inputTokens,
+              output: r.usage.outputTokens,
+              cache_read_input_tokens: r.usage.cacheReadTokens,
+              cache_creation_input_tokens: r.usage.cacheWriteTokens,
+            }),
+            'langfuse.observation.cost_details': JSON.stringify({
+              total: costUsd(this.config.model, r.usage),
+            }),
+            'llm.stop_reason': r.stopReason,
+          });
+          return r;
+        } catch (error) {
+          s.recordException(error as Error);
+          s.setStatus({ code: SpanStatusCode.ERROR, message: String(error) });
+          throw error;
+        } finally {
+          s.end();
+        }
+      });
+      usage = addUsage(usage, response.usage);
+      llmCalls++;
+      messages.push({ role: 'assistant', content: response.content });
+      const text = response.content
+        .filter((b) => b.type === 'text')
+        .map((b) => b.text)
+        .join('\n')
+        .trim();
+
+      if (response.stopReason === 'refusal') {
+        outcome = 'refusal';
+        reply = TEXTS.refusal;
+        break;
+      }
+      const calls = response.content.filter((b) => b.type === 'tool_call');
+      if (calls.length === 0 || response.stopReason === 'max_tokens') {
+        // max_tokens with a tool call means truncated input: never run it; answer with any text.
+        outcome = text ? 'ok' : 'max_iterations';
+        reply = text || null;
+        break;
+      }
+      const results: LLMMessage['content'] = [];
+      for (const c of calls) {
+        const r = tracer.startActiveSpan(`tool.${c.name}`, (s) => {
+          setTraceAttrs(s, user.pseudonym);
+          s.setAttributes({
+            'langfuse.observation.type': 'tool',
+            'langfuse.observation.input': JSON.stringify(c.input),
+          });
+          try {
+            const out = runTool(c.name, c.input, ctx);
+            s.setAttribute('langfuse.observation.output', JSON.stringify(out.result));
+            if (out.isError) s.setAttribute('langfuse.observation.level', 'WARNING');
+            return out;
+          } catch (error) {
+            s.recordException(error as Error);
+            s.setStatus({ code: SpanStatusCode.ERROR, message: String(error) });
+            return { result: { error: 'internal error in the tool' }, isError: true };
+          } finally {
+            s.end();
+          }
+        });
+        tools.push(r.isError ? `${c.name}!` : c.name);
+        results.push({
+          type: 'tool_result',
+          id: c.id,
+          content: JSON.stringify(r.result),
+          isError: r.isError,
+        });
+      }
+      messages.push({ role: 'user', content: results });
+    }
+
+    if (outcome !== 'ok') span.setAttribute('langfuse.observation.level', 'WARNING');
+    const finalText = reply ?? TEXTS.maxIterations;
+    const answer: AgentAnswer = {
+      html: toTelegramHtml(finalText),
+      outcome,
+      tools,
+      llmCalls,
+      usage,
+      costUsd: costUsd(this.config.model, usage),
+      latencyMs: Date.now() - started,
+      traceId,
+    };
+
+    // Context for the next question: text only (no tool payloads), last few exchanges.
+    if (outcome === 'ok') {
+      const kept = [
+        ...messages.slice(0, firstNew),
+        {
+          role: 'user' as const,
+          content: [{ type: 'text' as const, text: `${clockLine(now)}\n${text}` }],
+        },
+        { role: 'assistant' as const, content: [{ type: 'text' as const, text: finalText }] },
+      ].slice(-2 * this.config.historyExchanges);
+      this.history.set(user.pseudonym, { at: now.getTime(), messages: kept });
+    }
+
+    await this.record(user, answer);
+    await this.logQuestion(user, messages.slice(firstNew), tt, now).catch((e: unknown) =>
+      this.log('question log failed', { error: String(e) }),
+    );
+    return answer;
+  }
+
+  private async capped(user: User, now: Date): Promise<AgentAnswer['outcome'] | null> {
+    const day = new Date(now.getTime() - 24 * 3600_000);
+    const mine = await this.deps.repo.agentUsageSince(day, user.pseudonym);
+    if (mine.turns >= this.config.userDailyTurns) return 'capped_user';
+    const { seconds } = madridClock(now);
+    const midnight = new Date(now.getTime() - seconds * 1000);
+    const all = await this.deps.repo.agentUsageSince(midnight);
+    if (all.costUsd >= this.config.globalDailyUsd) return 'capped_global';
+    return null;
+  }
+
+  private async myTrips(user: User, tt: Timetable): Promise<SavedTripInfo[]> {
+    const name = (id: string) => tt.stations.get(id)?.name ?? id;
+    const days: Record<number, string> = { 31: 'Mon-Fri', 127: 'every day', 96: 'weekends' };
+    return (await this.deps.repo.listTrips(user.id)).map((t) => ({
+      from: name(t.fromStationId),
+      to: name(t.toStationId),
+      line: t.line,
+      trainNumber: t.trainNumber,
+      departure: formatMinutes(t.departureMin),
+      days: days[t.weekdays] ?? `mask ${t.weekdays}`,
+    }));
+  }
+
+  private async record(user: User, a: AgentAnswer, error?: string): Promise<void> {
+    await this.deps.repo.logAgentTurn({
+      at: this.now(),
+      pseudonym: user.pseudonym,
+      model: this.config.model,
+      outcome: a.outcome,
+      llmCalls: a.llmCalls,
+      tools: a.tools,
+      inputTokens: a.usage.inputTokens,
+      outputTokens: a.usage.outputTokens,
+      cacheReadTokens: a.usage.cacheReadTokens,
+      cacheWriteTokens: a.usage.cacheWriteTokens,
+      costUsd: a.costUsd,
+      latencyMs: a.latencyMs,
+      traceId: a.traceId,
+      error: error ?? null,
+    });
+  }
+
+  /** What was asked, without the text: the first tool and the stations it was about. */
+  private async logQuestion(user: User, turn: LLMMessage[], tt: Timetable, now: Date) {
+    const call = turn.flatMap((m) => m.content).find((b) => b.type === 'tool_call');
+    const input = (call?.type === 'tool_call' ? call.input : {}) as Record<string, unknown>;
+    const id = (q: unknown) =>
+      typeof q === 'string'
+        ? (tt.stations.get(q)?.id ??
+          resolveStation(tt.stations.values(), q, this.deps.network)?.id ??
+          null)
+        : null;
+    const { date, seconds } = madridClock(now);
+    const weekday = new Date(
+      `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}T12:00:00Z`,
+    ).getUTCDay();
+    await this.deps.repo.logQuestion({
+      at: now,
+      pseudonym: user.pseudonym,
+      intent: call?.type === 'tool_call' ? call.name : 'chat',
+      line: typeof input.line === 'string' ? input.line.toUpperCase() : null,
+      fromStationId: id(input.from),
+      toStationId: id(input.to),
+      hour: Math.floor(seconds / 3600),
+      weekday,
+    });
+  }
+}
+
+function setTraceAttrs(span: Span, pseudonym: string) {
+  // Langfuse filters on trace-level fields only when every span carries them.
+  span.setAttributes({ 'langfuse.user.id': pseudonym, 'langfuse.session.id': pseudonym });
+}
+
+/** "[Now: Monday 2026-12-07 07:25, Europe/Madrid]": per message, so the system prompt stays cacheable. */
+export function clockLine(now: Date): string {
+  const { date, seconds } = madridClock(now);
+  const iso = `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}`;
+  const weekday = WEEKDAY_ES[new Date(`${iso}T12:00:00Z`).getUTCDay()];
+  return `[Ahora: ${weekday} ${iso} ${formatMinutes(Math.floor(seconds / 60))}, hora de Madrid]`;
+}
+
+/** The model writes plain text with **bold**; Telegram gets escaped HTML. */
+export function toTelegramHtml(text: string): string {
+  return esc(text)
+    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/^#+\s*/gm, '')
+    .slice(0, 3900);
+}

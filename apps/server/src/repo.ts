@@ -3,7 +3,7 @@
  * random pseudonym for traces. `deleteUser` removes everything (cascades to trips, watches and
  * notifications).
  */
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, gte, sql } from 'drizzle-orm';
 import { schema, type Db } from './db/index.ts';
 
 export type User = typeof schema.users.$inferSelect;
@@ -127,5 +127,27 @@ export class Repo {
       .select({ n: sql<number>`count(distinct ${schema.trips.userId})::int` })
       .from(schema.trips);
     return { users: u!.n, withTrip: t!.n };
+  }
+
+  async logAgentTurn(row: typeof schema.agentTurns.$inferInsert): Promise<void> {
+    await this.db.insert(schema.agentTurns).values(row);
+  }
+
+  /** Agent spend and turns since `since`: everyone's, or one pseudonym's. */
+  async agentUsageSince(
+    since: Date,
+    pseudonym?: string,
+  ): Promise<{ turns: number; costUsd: number }> {
+    const where = pseudonym
+      ? and(gte(schema.agentTurns.at, since), eq(schema.agentTurns.pseudonym, pseudonym))
+      : gte(schema.agentTurns.at, since);
+    const [r] = await this.db
+      .select({
+        turns: sql<number>`count(*)::int`,
+        costUsd: sql<number>`coalesce(sum(${schema.agentTurns.costUsd}), 0)::float8`,
+      })
+      .from(schema.agentTurns)
+      .where(where);
+    return { turns: r!.turns, costUsd: Number(r!.costUsd) };
   }
 }

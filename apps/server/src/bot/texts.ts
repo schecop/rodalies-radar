@@ -19,7 +19,7 @@ También puedes preguntarme cosas como «¿cómo voy a Sants ahora?» o «¿qué
 ${UNOFFICIAL}`;
 
 export const PRIVACY =
-  '🔒 Guardo lo mínimo: tu id de Telegram (para escribirte) y los trayectos que me des. Nada de nombres ni ubicación. /borrar lo elimina todo cuando quieras.';
+  '🔒 Guardo lo mínimo: tu id de Telegram (para escribirte) y los trayectos que me des. Nada de nombres ni ubicación. Las preguntas libres las responde un modelo de IA (Anthropic) y se registran sin tu nombre para mejorar el bot. /borrar lo elimina todo cuando quieras.';
 
 export const HELP = `<b>Qué puedo hacer</b>
 /viaje — guardar un trayecto habitual
