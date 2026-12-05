@@ -78,6 +78,18 @@ function textNamesLine(text: string, line: string): boolean {
   return new RegExp(`(^|[^A-Z0-9])${line}($|[^A-Z0-9])`).test(text);
 }
 
+/** "mediante los servicios de la línea R4", "utilicen la R4", "mitjançant la R4": the substitute. */
+const ALTERNATIVE_LINE =
+  /(?:mediante|a trav[eé]s de|utilic\w*|utiliz\w*|mitjan[cç]ant|alternativ\w* (?:por|en|con|amb|per))\s+(?:(?:los|las|els|les)\s+)?(?:(?:servicios|serveis|trenes|trens)\s+(?:de\s+)?)?(?:(?:la|las|les)\s+)?(?:(?:l[ií]neas?|l[ií]nies?)\s+)?(R\d+[NS]?)(?![A-Z0-9])/giu;
+
+/** The text names this line only as the alternative to use, never as the one in trouble. */
+export function lineNamedOnlyAsAlternative(text: string, line: string): boolean {
+  const asAlternative = [...text.matchAll(ALTERNATIVE_LINE)].some(
+    (m) => m[1]!.toUpperCase() === line,
+  );
+  return asAlternative && !textNamesLine(text.replace(ALTERNATIVE_LINE, ' '), line);
+}
+
 /**
  * An alert affects a trip when it touches one of the trip's lines *and* its section: stations
  * named in the text (or tagged) overlap the section, or no station is named at all.
@@ -89,6 +101,13 @@ export function alertAffectsTrip(
   stations: Iterable<Station>,
   network: Network = RODALIES,
 ): boolean {
+  // "El trayecto … se realiza mediante los servicios de la línea R4" (5 Dec 2026): for R4 riders
+  // that is the way round someone else's works, not a problem on their line, even though the
+  // stations named lie on their section and Renfe tags the alert to R4.
+  const named0 = scope.lines.filter((l) => textNamesLine(alert.text, l));
+  if (named0.length > 0 && named0.every((l) => lineNamedOnlyAsAlternative(alert.text, l))) {
+    return false;
+  }
   const named = stationsMentioned(alert.text, stations, network);
   alert.stopIds.forEach((id) => named.add(id));
   const touchesSection = [...named].some((id) => scope.section.has(id));

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   alertAffectsTrip,
   classifyAlert,
+  lineNamedOnlyAsAlternative,
   decideNotifications,
   EMPTY_WATCH_STATE,
   stationsMentioned,
@@ -93,6 +94,33 @@ describe('alert relevance', () => {
     expect(alertAffectsTrip(r2, r2sCommuter, stations)).toBe(false);
     const r2s = alert({ ...all, text: 'Incidencia en la línea R2S.' });
     expect(alertAffectsTrip(r2s, r2sCommuter, stations)).toBe(true);
+  });
+});
+
+describe('a line named as the alternative (F20)', () => {
+  // Pablo's R4 watch, Sants ↔ Barberà: it runs through Fabra i Puig and Montcada Bifurcació.
+  const r4Commuter: TripScope = { lines: ['R4'], section: new Set(['3', '5', '4']) };
+
+  it('the R4 doing the job of a closed line is not an incident on the R4', () => {
+    expect(lineNamedOnlyAsAlternative(MONTCADA, 'R4')).toBe(true);
+    // Renfe tags it to many lines, or to R4 among a few: either way it is not about R4.
+    const all = { lines: ['R1', 'R2', 'R2N', 'R2S', 'R3', 'R4', 'R7'], taggedAllLines: true };
+    expect(alertAffectsTrip(alert({ ...all, text: MONTCADA }), r4Commuter, stations)).toBe(false);
+    const some = { lines: ['R3', 'R4', 'R7'] };
+    expect(alertAffectsTrip(alert({ ...some, text: MONTCADA }), r4Commuter, stations)).toBe(false);
+    // Still relevant to the R7 riders whose trains are gone.
+    expect(alertAffectsTrip(alert({ ...some, text: MONTCADA }), r7Commuter, stations)).toBe(true);
+  });
+
+  it('an alert about the R4 that also names it as the way round still counts', () => {
+    const text =
+      'Retrasos en la línea R4 por una avería en Montcada Bifurcació. Se recomienda utilizar la R3.';
+    expect(lineNamedOnlyAsAlternative(text, 'R4')).toBe(false);
+    expect(alertAffectsTrip(alert({ text, lines: ['R4'] }), r4Commuter, stations)).toBe(true);
+    expect(lineNamedOnlyAsAlternative(text, 'R3')).toBe(true);
+    expect(
+      lineNamedOnlyAsAlternative('Els viatgers poden fer el trajecte mitjançant la R4.', 'R4'),
+    ).toBe(true);
   });
 });
 

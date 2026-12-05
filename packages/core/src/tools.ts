@@ -6,7 +6,12 @@
  * Rule: the model never decides what is true. Every time, delay and incident in an answer comes
  * from one of these results; when the live feed is unavailable the result says so explicitly.
  */
-import { alertAffectsTrip, classifyAlert, tripScope } from './policy.ts';
+import {
+  alertAffectsTrip,
+  classifyAlert,
+  lineNamedOnlyAsAlternative,
+  tripScope,
+} from './policy.ts';
 import { isDisrupted, lineScope, sectionHealth } from './line-watch.ts';
 import {
   formatMadridTime,
@@ -411,7 +416,11 @@ const lineStatus: ToolDef = {
     if (!ctx.snapshot) return { line, feed: feedStatus(ctx) };
     const nowSec = ctx.now.getTime() / 1000;
     const alerts = [...ctx.snapshot.alerts.values()].filter((a) =>
-      line ? a.lines.includes(line) && (!a.taggedAllLines || a.text.includes(line)) : true,
+      line
+        ? a.lines.includes(line) &&
+          (!a.taggedAllLines || a.text.includes(line)) &&
+          !lineNamedOnlyAsAlternative(a.text, line)
+        : true,
     );
     const trains = [...ctx.snapshot.trains.values()].filter((t) => !line || t.line === line);
     const late = trains.filter((t) => !t.cancelled && (t.delaySec ?? 0) >= 5 * 60);
