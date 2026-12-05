@@ -13,8 +13,16 @@ export class AnthropicLLM implements LLMClient {
   readonly provider = 'anthropic';
   private readonly client: Anthropic;
 
-  constructor(apiKey: string, opts: { timeoutMs?: number } = {}) {
-    this.client = new Anthropic({ apiKey, timeout: opts.timeoutMs ?? 30_000, maxRetries: 2 });
+  constructor(apiKey: string, opts: { timeoutMs?: number; fetch?: typeof fetch } = {}) {
+    this.client = new Anthropic({
+      apiKey,
+      timeout: opts.timeoutMs ?? 30_000,
+      maxRetries: 2,
+      ...(opts.fetch ? { fetch: opts.fetch } : {}),
+      // The agent loop opens its own provider-neutral generation span per call; the SDK's own
+      // spans would nest a second generation under it and Langfuse would count the cost twice.
+      openTelemetry: false,
+    });
   }
 
   async complete(req: LLMRequest): Promise<LLMResponse> {
