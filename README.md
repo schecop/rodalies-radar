@@ -1,0 +1,78 @@
+# Rodalies Radar
+
+**A Telegram bot that knows your train.** Tell it your usual Rodalies trip once (Castelldefels → Sants, the 07:32, weekdays). Every morning it keeps a silent live card for that train, and it warns you **before you leave** if the train is late, cancelled or hit by an incident on your section. It also answers questions like "¿cómo voy a Sants ahora?" from Renfe's timetable and live data.
+
+> Unofficial. Not affiliated with Renfe or Rodalies de Catalunya. Data: Renfe's open GTFS and GTFS-RT feeds.
+
+Status (5 Dec 2026): works end to end on Pablo's own Telegram; launch to the first 20-50 commuters is next. Part of a one-week build sprint whose lead skill is **observability and live debugging of an agent with real users**.
+
+---
+
+## Why it exists
+
+Rodalies commuters hear about incidents late, through notices written for the whole network. The useful question is narrower: *does this affect my train, today, on my section?* A warning loses value minute by minute, so **incident → warning latency is the product metric**, and it is measured on every warning.
+
+## What it does
+
+| | |
+|---|---|
+| **Your train card** | From 60 min before departure, one silent message per trip, edited in place: live delay, expected times, incidents on your section, planned works, the next trains, and how fresh Renfe's data is. |
+| **Warnings that matter** | Sound only when your plan changes: cancelled; late by 5+ min (then each +5, and once when back under 3); a live incident on your line *and* your section; Renfe has no data 15 min before you leave. Planned works and alerts for other lines stay off your phone. |
+| **Timetable changes in advance** | Renfe republishes the timetable every night. If your usual train moves or stops serving your section on one of your days, you hear it days ahead. |
+| **Ask in your words** | Spanish, Catalan or English: next trains, journeys with one change (with a live check that the connection still works), line status. Every fact comes from a tool over Renfe data; the model never invents a train. |
+| **Honest when blind** | If Renfe's feed is down or stale the bot says "no disponible desde HH:MM", never "no incidents". |
+| **Privacy** | Stores a Telegram id and your trips. Traces use a random pseudonym. `/borrar` deletes everything. |
+
+## How it works
+
+```
+Renfe GTFS-RT (alerts, trip updates) ─30 s─▶ poller ─▶ diff ─▶ watcher ─▶ policy ─▶ Telegram card + warnings
+Renfe static GTFS ─nightly─▶ timetable (in memory) ─▶ diff vs yesterday ─▶ advance notices
+Telegram question ─▶ agent loop (LLMClient) ─▶ tools over timetable + live state ─▶ answer
+                         │                                  │
+                         └──── OpenTelemetry ──▶ Langfuse ◀─┘      Postgres: users, trips, watch state, ledger
+```
+
+- **No LLM on the warning path.** Diff, relevance, dedupe and the message are code and templates: it is the latency-critical path.
+- **`packages/core` is pure** (decoding, timetable, journeys, relevance, warning policy, agent tools), with no database, Telegram or tracing imports, so it can be served as an MCP server as is.
+- **State survives restarts:** the last feed snapshot and each trip's watch state are persisted, so a deploy never repeats a warning.
+- **Model-agnostic agent:** a hand-written tool loop over an `LLMClient` interface; the model per role is config. Today: Claude Haiku 5.5, thinking off, prompt caching on the system prompt and tools (decision process in [`docs/model-research.md`](docs/model-research.md)).
+- **Cost guards:** per-user daily turn cap, global daily USD cap from a ledger of every turn, max loop iterations, short history.
+
+## Observability: how failures become tests
+
+Every agent turn is one trace: the turn, one generation per model call (tokens, cache hits, cost), and one span per tool call with its input and output. Every warning is a span from detection to delivery. The poller is not traced (2,880 polls a day): its metrics go to Postgres. The dashboard (`apps/web`) shows what users ask, where the agent fails (with links to the traces), incident → warning latency, agent latency p50/p95, cost per active user and feed health.
+
+Each failure found in traces goes to [`FAILURES.md`](FAILURES.md) with its root cause and a regression case: a unit test, or an eval case run against the real model with `pnpm eval`. From the first live run, before launch:
+
+| | Symptom | Cause | Guard |
+|---|---|---|---|
+| F1 | Asked "Mollet-Sant Fost or Mollet Sant Fost?": an invented station | Model answered a station name from memory | eval `mollet-ambiguous` |
+| F2 | "Vic to Barcelona" asked "which Barcelona station?" | Tool treated a city as an ambiguous station | core test + eval |
+| F3 | English question, Spanish answer | Spanish time prefix in every message | eval `english-after-spanish` |
+| F4 | Offered a connection a live delay had already broken | Journeys planned on the timetable only | core test |
+| F6 | Langfuse cost was double the ledger | Anthropic SDK spans nested under the loop's own | span-tree test |
+
+**Numbers so far** (pre-launch, eval set of 9 cases on live Renfe data): 9/9 pass on Haiku 5.5, agent latency p50 1.7 s / p95 4.0 s, $0.00026 per question on average, 75% of input tokens served from the prompt cache (37 test turns, $0.0095 in total). Real-user numbers will replace these.
+
+## Run it
+
+Node 24, pnpm, Docker.
+
+```bash
+cp .env.example .env          # Telegram bot token, Anthropic key, Langfuse keys
+docker compose up -d          # Postgres
+pnpm install
+pnpm check                    # typecheck, lint, 88 tests (no network: recorded feeds, fake model)
+QUIET=1 pnpm start            # poller + watcher + bot + agent + API on :3000 (QUIET: no sound)
+pnpm web                      # dashboard on :5173
+pnpm ask "próximos trenes de Gavà a Sants"   # one real agent turn from the terminal (paid, ~$0.0003)
+pnpm eval                     # eval cases against the real model (paid, ~$0.002)
+```
+
+## Layout
+
+- `packages/core`: feeds, timetable, journeys, relevance and warning policy, agent tools (pure).
+- `apps/server`: Fastify API, grammY bot, Drizzle + Postgres, poller, watcher, agent loop, tracing, evals.
+- `apps/web`: the dashboard (Vite + React).
+- `docs/adr`: lasting decisions. `FAILURES.md`: every real failure and its fix.
