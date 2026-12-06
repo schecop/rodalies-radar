@@ -1,0 +1,7 @@
+# Project-scoped Codex config (loaded for trusted projects). Shared rules live in AGENTS.md.
+# Tests never hit live APIs, so a workspace-write sandbox is enough; network stays off by default.
+sandbox_mode = "workspace-write"
+approval_policy = "on-request"
+
+[sandbox_workspace_write]
+network_access = false
