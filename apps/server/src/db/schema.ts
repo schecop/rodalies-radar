@@ -66,8 +66,13 @@ export const trips = pgTable(
     departureMin: smallint('departure_min'),
     /** Line watches only: when the user travels, minutes after midnight. Null = all day. */
     windows: jsonb('windows').$type<{ start: number; end: number }[]>(),
-    /** Bitmask, Monday = 1 … Sunday = 64. Weekdays = 31. */
+    /** Bitmask, Monday = 1 … Sunday = 64. Weekdays = 31. A one-off trip: its date's weekday. */
     weekdays: smallint('weekdays').notNull().default(31),
+    /**
+     * A one-off trip (ADR-0006): watched only on this Madrid service date, "YYYY-MM-DD", and
+     * deleted once it has passed. Null = every week on `weekdays`.
+     */
+    onDate: text('on_date'),
     /** Start watching this many minutes before departure. */
     watchBeforeMin: smallint('watch_before_min').notNull().default(60),
     active: boolean('active').notNull().default(true),
@@ -128,7 +133,7 @@ export const notifications = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    tripId: uuid('trip_id').references(() => trips.id, { onDelete: 'cascade' }),
+    tripId: uuid('trip_id').references(() => trips.id, { onDelete: 'set null' }),
     type: text('type').notNull(),
     alertId: text('alert_id'),
     trainNumber: text('train_number'),

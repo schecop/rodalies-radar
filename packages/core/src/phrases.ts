@@ -11,6 +11,8 @@ import { findStations, type StationMatch } from './stations.ts';
 import type { Network } from './network.ts';
 import { RODALIES } from './network.ts';
 import type { Station } from './static.ts';
+import { madridClock, shiftDate } from './departures.ts';
+import { weekdayBit } from './commute.ts';
 
 /** Lowercase, no accents, apostrophes and punctuation as spaces (keeps ':' '.' '-' for times and ranges). */
 export function normalizeText(text: string): string {
@@ -139,6 +141,8 @@ const FILLER = new Set([
   'it',
   'to',
   'a',
+  'mismo',
+  'mateix',
   'mis',
   'meus',
   'my',
@@ -163,13 +167,267 @@ function dayTokens(text: string): string[] {
     .filter(Boolean);
 }
 
+// ---------------------------------------------------------------------------------------------
+// One-off dates: "hoy", "mañana", "demà", "pasado mañana", "el 12", "el martes 8", "12/12",
+// "el 12 de diciembre", "December 12". A trip with a date is watched that day only (ADR-0006).
+
+/** Relative days, as days from today (Madrid date). */
+const RELATIVE_DAYS: Record<string, number> = {
+  hoy: 0,
+  avui: 0,
+  today: 0,
+  tonight: 0,
+  manana: 1,
+  dema: 1,
+  tomorrow: 1,
+  'pasado manana': 2,
+  'passat dema': 2,
+  'the day after tomorrow': 2,
+  'day after tomorrow': 2,
+};
 /**
- * The weekdays a short answer names, as a bitmask, or null when it does not clearly name days.
- * "lunes a miércoles" → 7, "L, X y V" → 21, "todos menos el viernes" → 111, "weekends" → 96.
+ * "mañana" also means "morning": "por la mañana", "de mañana", "esta mañana", "al matí" are a
+ * part of the day, not tomorrow (F30). They become one placeholder token, which still counts as
+ * an unknown word, as "mañana" did before.
  */
-export function parseWeekdays(text: string): number | null {
+const MORNING =
+  /\b(?:(?:por|de|a|en|para) la manana|esta manana|la manana|de manana|(?:al|pel|del|de|aquest) mati|in the morning|this morning)\b/g;
+
+const MONTHS: Record<string, number> = {};
+[
+  ['enero', 'ene', 'gener', 'january', 'jan'],
+  ['febrero', 'febrer', 'february', 'feb'],
+  ['marzo', 'marc', 'march'],
+  ['abril', 'april', 'apr'],
+  ['mayo', 'maig', 'may'],
+  ['junio', 'juny', 'june', 'jun'],
+  ['julio', 'juliol', 'july', 'jul'],
+  ['agosto', 'agost', 'august', 'aug', 'ago'],
+  ['septiembre', 'setiembre', 'setembre', 'september', 'sept', 'sep'],
+  ['octubre', 'october', 'oct'],
+  ['noviembre', 'novembre', 'november', 'nov'],
+  ['diciembre', 'desembre', 'december', 'dic', 'dec'],
+].forEach((words, i) => words.forEach((w) => (MONTHS[w] = i + 1)));
+
+const byLength = (words: string[]) => [...words].sort((a, b) => b.length - a.length).join('|');
+const MONTH_ALT = byLength(Object.keys(MONTHS));
+const WEEKDAY_ALT = byLength(Object.keys(DAY_WORDS).filter((w) => w.length > 2));
+const RELATIVE_ALT = byLength(Object.keys(RELATIVE_DAYS)).replaceAll(' ', '\\s+');
+/** Words before a day number that make it a date: "el 12", "el día 12", "the 12th". */
+const DATE_PREFIX = String.raw`(?:(?:el|the|on|dia|day|per|para|for)\s+)*`;
+const ORDINAL = String.raw`(?:st|nd|rd|th|o|er)?`;
+/** A day number that is not a time: not "8:10", "8h", "8 de la tarde", "8 y media". */
+const NOT_TIME = String.raw`(?![\d\p{L}])(?!\s*[:.h]\s*\d)(?!\s*(?:h|am|pm|de la|del mati|y media|y cuarto|menos|i mitja|i quart|menys)(?![\p{L}]))`;
+
+const DATE_PATTERNS: { re: RegExp; parts: (m: RegExpExecArray) => DateParts }[] = [
+  {
+    // "el martes 8 de diciembre", "12 de desembre", "12 d'agost de 2027", "8 dec".
+    re: new RegExp(
+      String.raw`(?<![\p{L}\d])${DATE_PREFIX}(?:(${WEEKDAY_ALT})\s+)?(\d{1,2})${ORDINAL}\s+(?:de\s+|d\s+|of\s+)?(${MONTH_ALT})(?![\p{L}])(?:\s+(?:de\s+|del\s+)?(\d{4}))?`,
+      'gu',
+    ),
+    parts: (m) => ({ weekday: m[1], day: m[2]!, month: m[3], year: m[4] }),
+  },
+  {
+    // "December 12", "on Tuesday, Dec 8th".
+    re: new RegExp(
+      String.raw`(?<![\p{L}\d])${DATE_PREFIX}(?:(${WEEKDAY_ALT})\s*,?\s+)?(${MONTH_ALT})\s+(\d{1,2})${ORDINAL}(?![\p{L}\d])(?:\s*,?\s+(\d{4}))?`,
+      'gu',
+    ),
+    parts: (m) => ({ weekday: m[1], month: m[2], day: m[3]!, year: m[4] }),
+  },
+  {
+    // "12/12", "el 8/12/2026".
+    re: new RegExp(
+      String.raw`(?<![\p{L}\d/])${DATE_PREFIX}(\d{1,2})\s*/\s*(\d{1,2})(?:\s*/\s*(\d{2,4}))?(?![\d/])`,
+      'gu',
+    ),
+    parts: (m) => ({ day: m[1]!, monthNumber: m[2], year: m[3] }),
+  },
+  {
+    // "el martes 8", "dimarts 8", "Tuesday 8th" (not "de lunes a viernes 8").
+    re: new RegExp(
+      String.raw`(?<![\p{L}\d])(?<!\b(?:a|al|hasta|to|fins|till|until|-)\s)${DATE_PREFIX}(${WEEKDAY_ALT})\s+(?:(?:dia|day|the)\s+)?(\d{1,2})${ORDINAL}${NOT_TIME}`,
+      'gu',
+    ),
+    parts: (m) => ({ weekday: m[1], day: m[2]! }),
+  },
+  {
+    // "el 12", "el día 12", "dia 12", "the 12th".
+    re: new RegExp(
+      String.raw`(?<![\p{L}\d])(?:el\s+dia|el|dia|day|the|on\s+the)\s+(\d{1,2})${ORDINAL}${NOT_TIME}`,
+      'gu',
+    ),
+    parts: (m) => ({ day: m[1]! }),
+  },
+];
+/** "hoy", "mañana" (but not the "mañana" of "por la mañana"), "demà", "pasado mañana". */
+const RELATIVE_RE = new RegExp(
+  String.raw`(?<!\b(?:la|de|esta|aquesta|of|this)\s)(?<![\p{L}])(${RELATIVE_ALT})(?![\p{L}])(?:\s+mismo)?`,
+  'gu',
+);
+
+interface DateParts {
+  day: string;
+  month?: string | undefined;
+  monthNumber?: string | undefined;
+  year?: string | undefined;
+  weekday?: string | undefined;
+}
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+const isoOf = (y: number, m: number, d: number) => `${y}-${pad2(m)}-${pad2(d)}`;
+function validDate(y: number, m: number, d: number): boolean {
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+/**
+ * The next date (from `today`, "YYYYMMDD", included) that fits the parts: "el 5" on the 6th is
+ * next month's 5th, "el 2 de enero" in December is next year's, "el martes 8" is the next
+ * Tuesday the 8th. Null when nothing fits (31 February, a 13th month).
+ */
+function resolveDate(p: DateParts, today: string): string | null {
+  const ty = Number(today.slice(0, 4));
+  const tm = Number(today.slice(4, 6));
+  const day = Number(p.day);
+  const month = p.month ? MONTHS[p.month] : p.monthNumber ? Number(p.monthNumber) : undefined;
+  const year = p.year ? (p.year.length === 2 ? 2000 + Number(p.year) : Number(p.year)) : undefined;
+  const weekday = p.weekday ? DAY_WORDS[p.weekday] : undefined;
+  if (day < 1 || day > 31 || (month !== undefined && (month < 1 || month > 12))) return null;
+  const fits = (y: number, m: number) => {
+    if (!validDate(y, m, day)) return false;
+    const ymd = `${y}${pad2(m)}${pad2(day)}`;
+    if (year === undefined && ymd < today) return false;
+    return weekday === undefined || weekdayBit(ymd) === weekday;
+  };
+  if (year !== undefined && month !== undefined) {
+    return fits(year, month) ? isoOf(year, month, day) : null;
+  }
+  for (let i = 0; i < 8 * 12; i++) {
+    const y = month !== undefined ? ty + i : ty + Math.floor((tm - 1 + i) / 12);
+    const m = month !== undefined ? month : ((tm - 1 + i) % 12) + 1;
+    if (month !== undefined && i > 8) break;
+    if (fits(y, m)) return isoOf(y, m, day);
+  }
+  return null;
+}
+
+/**
+ * Takes the one-off dates out of a normalised text: each becomes the token "onedate". `today` is
+ * the Madrid date ("YYYYMMDD"). `invalid` when a date was written but none fits ("el 31 de
+ * febrero", "el lunes 8" when no Monday 8th is near).
+ */
+export function takeDates(
+  norm: string,
+  today: string,
+): { dates: string[]; rest: string; invalid: boolean } {
+  const dates: string[] = [];
+  let invalid = false;
+  let s = norm;
+  for (const { re, parts } of DATE_PATTERNS) {
+    s = s.replace(re, (...args: unknown[]) => {
+      const m = args.slice(0, -2) as unknown as RegExpExecArray;
+      const date = resolveDate(parts(m), today);
+      if (date) dates.push(date);
+      else invalid = true;
+      return ' onedate ';
+    });
+  }
+  s = s.replace(RELATIVE_RE, (_w, word: string) => {
+    const days = RELATIVE_DAYS[word.replace(/\s+/g, ' ')]!;
+    const d = shiftDate(today, days);
+    dates.push(`${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}`);
+    return ' onedate ';
+  });
+  return { dates: [...new Set(dates)].sort(), rest: s.replace(/\s+/g, ' ').trim(), invalid };
+}
+
+/** "2026-12-06" → "20261206" (a GTFS service date). */
+export const serviceDateOf = (iso: string) => iso.replaceAll('-', '');
+
+/**
+ * Whether a one-off date cannot be watched: before today (Madrid) or outside the timetable's
+ * calendar (Renfe publishes a few weeks ahead).
+ */
+export function dateOutOfRange(
+  iso: string,
+  calendar: { firstServiceDate: string | null; lastServiceDate: string | null },
+  now: Date,
+): boolean {
+  const d = serviceDateOf(iso);
+  if (d < madridClock(now).date) return true;
+  if (calendar.firstServiceDate && d < calendar.firstServiceDate) return true;
+  return Boolean(calendar.lastServiceDate && d > calendar.lastServiceDate);
+}
+
+const WEEKDAY_SINGULAR = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'];
+const MONTH_NAMES = [
+  'enero',
+  'febrero',
+  'marzo',
+  'abril',
+  'mayo',
+  'junio',
+  'julio',
+  'agosto',
+  'septiembre',
+  'octubre',
+  'noviembre',
+  'diciembre',
+];
+
+/** "2026-12-06" → "el domingo 6 de diciembre". */
+export function formatDate(iso: string): string {
+  const [y, m, d] = iso.split('-').map(Number) as [number, number, number];
+  const bit = weekdayBit(`${y}${pad2(m)}${pad2(d)}`);
+  return `el ${WEEKDAY_SINGULAR[Math.log2(bit)]} ${d} de ${MONTH_NAMES[m - 1]}`;
+}
+
+/** The days of a saved trip: "solo el domingo 6 de diciembre", or "de lunes a viernes". */
+export function formatTripDays(weekdays: number, onDate?: string | null): string {
+  return onDate ? `solo ${formatDate(onDate)}` : formatWeekdays(weekdays);
+}
+
+/**
+ * A days answer: weekly days ("de lunes a viernes", `dates` empty), or one-off dates ("hoy",
+ * "mañana", "el 12", "el martes 8": `dates` as "YYYY-MM-DD", `weekdays` their weekdays). Dates
+ * need `now` (Madrid date); without it they are unknown words, as before. Mixing a date with
+ * weekly days ("hoy y los lunes") is not a clear answer: null.
+ */
+export function parseDayAnswer(
+  text: string,
+  now?: Date,
+): { weekdays: number; dates: string[] } | null {
   if (/\?/.test(text)) return null;
-  const norm = normalizeText(text);
+  let norm = normalizeText(text);
+  let dates: string[] = [];
+  if (norm && now) {
+    const taken = takeDates(norm, madridClock(now).date);
+    if (taken.invalid) return null;
+    dates = taken.dates;
+    norm = taken.rest.replace(MORNING, ' partofday ').replace(/\s+/g, ' ').trim();
+  }
+  if (dates.length) {
+    if (norm.split(' ').length > 14) return null;
+    let unknown = 0;
+    for (const tok of dayTokens(norm)) {
+      if (tok === 'onedate' || LIST.has(tok) || FILLER.has(tok)) continue;
+      if (DAY_WORDS[tok] !== undefined || INITIALS[tok] !== undefined) return null;
+      unknown++;
+    }
+    if (unknown > 1 || DAY_SETS.some(([re]) => new RegExp(re.source).test(` ${norm} `))) {
+      return null;
+    }
+    const weekdays = dates.reduce((m, d) => m | weekdayBit(serviceDateOf(d)), 0);
+    return { weekdays, dates };
+  }
+  const weekly = parseWeeklyDays(norm);
+  return weekly === null ? null : { weekdays: weekly, dates: [] };
+}
+
+/** Weekly days in a normalised answer, as a bitmask, or null. */
+function parseWeeklyDays(norm: string): number | null {
   if (!norm || norm.split(' ').length > 14) return null;
 
   // Compact initials: "LMXJV", "L-V", "L X V", "L,X,V".
@@ -244,6 +502,15 @@ export function parseWeekdays(text: string): number | null {
   if (!include && exclude) include = everyWord ? 127 : 31;
   const mask = include & ~exclude;
   return mask > 0 ? mask : null;
+}
+
+/**
+ * The weekdays a short answer names, as a bitmask, or null when it does not clearly name days.
+ * "lunes a miércoles" → 7, "L, X y V" → 21, "todos menos el viernes" → 111, "weekends" → 96.
+ * With `now`, a date ("hoy", "mañana", "el 12") names that date's weekday (see parseDayAnswer).
+ */
+export function parseWeekdays(text: string, now?: Date): number | null {
+  return parseDayAnswer(text, now)?.weekdays ?? null;
 }
 
 /** Whether a message talks about days at all ("lunes", "entre semana", "L-V"), parsed or not. */
@@ -388,6 +655,11 @@ export interface TripRequest {
   mode: 'line' | null;
   /** A line named in the message ("la R2 Sud" → "R2S"), if any. */
   line: string | null;
+  /**
+   * One-off dates named ("hoy", "mañana", "el 12": "YYYY-MM-DD", Madrid), only with `now`. Empty
+   * for a weekly trip. More than one is the caller's to refuse.
+   */
+  dates: string[];
 }
 
 const ROUTE_SEP = /\s+(?:a|al|hasta|hacia|fins a|fins|cap a|to|-|–|—)\s+|\s*(?:->|=>|→|>)\s*/g;
@@ -419,7 +691,7 @@ const TIME_SPAN =
  * Takes a trip written in one message apart: "guarda mi tren de Gavà a Sants a las 8 de lunes a
  * viernes" → route "gava a sants", 08:00, Monday-Friday. Stations are matched by `resolveRoute`.
  */
-export function parseTripRequest(text: string): TripRequest {
+export function parseTripRequest(text: string, now?: Date): TripRequest {
   let s = normalizeText(text)
     .replace(
       /^(?:guarda(?:me)?|guardar|apunta(?:me)?|anade|desa(?:m)?|save|vigila(?:me)?|avisame|avisa(?:m)?)\b\s*/,
@@ -452,6 +724,16 @@ export function parseTripRequest(text: string): TripRequest {
     )
     .replace(/\s+/g, ' ')
     .trim();
+  // Dates first: "mañana" must not read as "por las mañanas" (a window), nor "el 12" as a time.
+  let dates: string[] = [];
+  if (now) {
+    const taken = takeDates(s, madridClock(now).date);
+    dates = taken.dates;
+    s = taken.rest
+      .replace(/\bonedate\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
   const win = takeWindows(s);
   s = win.rest;
   let weekdays: number | null = null;
@@ -482,7 +764,7 @@ export function parseTripRequest(text: string): TripRequest {
     .trim();
   // A line named with no time ("la R2 Sud de Gavà a Sants"): the commuter follows the line.
   if (line && minutes === null) mode = 'line';
-  return { route: s, minutes, weekdays, windows: win.windows, mode, line };
+  return { route: s, minutes, weekdays, windows: win.windows, mode, line, dates };
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -8,8 +8,12 @@ import {
   parseTimeOfDay,
   parseTripRequest,
   parseTrainChoices,
+  parseDayAnswer,
   parseWeekdays,
   resolveRoute,
+  dateOutOfRange,
+  formatDate,
+  formatTripDays,
   type Station,
 } from '../src/index.ts';
 
@@ -64,6 +68,154 @@ describe('parseWeekdays', () => {
     'qué pasa con la R2 el lunes por la mañana',
   ])('is not a days answer: %s', (text) => {
     expect(parseWeekdays(text)).toBeNull();
+  });
+});
+
+// F30: relative days, resolved against the Madrid date. Sunday 6 Dec 2026, 09:00 in Madrid.
+describe('parseWeekdays with relative days', () => {
+  const SUNDAY = new Date('2026-12-06T08:00:00Z');
+  // 23:30 UTC on Saturday 5 Dec is already Sunday 00:30 in Madrid.
+  const LATE = new Date('2026-12-05T23:30:00Z');
+
+  it.each([
+    ['Hoy por la mañana', SUN], // the live message
+    ['hoy', SUN],
+    ['hoy mismo', SUN],
+    ['avui', SUN],
+    ['today', SUN],
+    ['hoy por la tarde', SUN],
+    ['mañana', MON],
+    ['mañana por la mañana', MON],
+    ['demà', MON],
+    ['demà al matí', MON],
+    ['tomorrow', MON],
+    ['pasado mañana', TUE],
+    ['hoy y mañana', SUN | MON],
+  ])('%s', (text, mask) => {
+    expect(parseWeekdays(text, SUNDAY)).toBe(mask);
+  });
+
+  it('uses the Madrid date, not UTC', () => {
+    expect(parseWeekdays('hoy', LATE)).toBe(SUN);
+  });
+
+  it('returns the date of a relative day', () => {
+    expect(parseDayAnswer('hoy por la mañana', SUNDAY)).toEqual({
+      weekdays: SUN,
+      dates: ['2026-12-06'],
+    });
+    expect(parseDayAnswer('mañana', SUNDAY)?.dates).toEqual(['2026-12-07']);
+    expect(parseDayAnswer('lunes', SUNDAY)).toEqual({ weekdays: MON, dates: [] });
+  });
+
+  it.each(['por la mañana', 'de mañana', 'al matí', '¿qué pasa hoy?', 'hola'])(
+    '"mañana" as morning, or a question, is not a day: %s',
+    (text) => {
+      expect(parseWeekdays(text, SUNDAY)).toBeNull();
+    },
+  );
+
+  it('without a clock, relative days are not understood (as before)', () => {
+    expect(parseWeekdays('hoy')).toBeNull();
+    expect(parseWeekdays('mañana')).toBeNull();
+  });
+});
+
+// One-off dates (ADR-0006). SUNDAY = Sunday 6 Dec 2026, 09:00 in Madrid.
+describe('parseDayAnswer: one-off dates', () => {
+  const SUNDAY = new Date('2026-12-06T08:00:00Z');
+  const date = (text: string, now = SUNDAY) => parseDayAnswer(text, now)?.dates ?? null;
+
+  it.each([
+    ['hoy', '2026-12-06'],
+    ['solo hoy', '2026-12-06'],
+    ['Hoy por la mañana', '2026-12-06'],
+    ['avui', '2026-12-06'],
+    ['today', '2026-12-06'],
+    ['mañana', '2026-12-07'],
+    ['mañana por la mañana', '2026-12-07'],
+    ['demà al matí', '2026-12-07'],
+    ['tomorrow', '2026-12-07'],
+    ['pasado mañana', '2026-12-08'],
+    ['passat demà', '2026-12-08'],
+    ['el 12', '2026-12-12'],
+    ['el día 12', '2026-12-12'],
+    ['dia 12', '2026-12-12'],
+    ['el 12 de diciembre', '2026-12-12'],
+    ['12 de desembre', '2026-12-12'],
+    ['December 12', '2026-12-12'],
+    ['the 12th', '2026-12-12'],
+    ['12/12', '2026-12-12'],
+    ['el martes 8', '2026-12-08'],
+    ['dimarts 8', '2026-12-08'],
+    ['el 6', '2026-12-06'], // today
+    ['el 2 de enero', '2027-01-02'], // next year
+    ['el 8 de gener', '2027-01-08'],
+  ])('%s', (text, iso) => {
+    expect(date(text)).toEqual([iso]);
+  });
+
+  it('never resolves to the past: a day already gone this month is next month', () => {
+    expect(date('el 5')).toEqual(['2027-01-05']);
+    expect(date('el 5 de diciembre')).toEqual(['2027-12-05']);
+  });
+
+  it('a weekday with a day number is the next date where both match', () => {
+    expect(date('el viernes 13')).toEqual(['2027-08-13']);
+    expect(date('el lunes 8')).toEqual(['2027-02-08']);
+  });
+
+  it('uses the Madrid date, not UTC', () => {
+    // 23:30 UTC on Saturday 5 Dec is already Sunday 6 Dec, 00:30, in Madrid.
+    expect(date('hoy', new Date('2026-12-05T23:30:00Z'))).toEqual(['2026-12-06']);
+    expect(date('mañana', new Date('2026-12-05T23:30:00Z'))).toEqual(['2026-12-07']);
+  });
+
+  it('gives the weekday of the date too', () => {
+    expect(parseDayAnswer('el martes 8', SUNDAY)).toEqual({ weekdays: TUE, dates: ['2026-12-08'] });
+  });
+
+  it('several dates are returned, for the caller to refuse', () => {
+    expect(date('hoy y mañana')).toEqual(['2026-12-06', '2026-12-07']);
+  });
+
+  it.each([
+    'el 31 de febrero', // no such date
+    'hoy y los lunes', // a date and weekly days: unclear
+    'por la mañana', // morning, not tomorrow
+    'de mañana',
+    'el 12?',
+  ])('not a clear date answer: %s', (text) => {
+    expect(parseDayAnswer(text, SUNDAY)).toBeNull();
+  });
+
+  it('weekly days stay weekly', () => {
+    expect(parseDayAnswer('los lunes', SUNDAY)).toEqual({ weekdays: MON, dates: [] });
+    expect(parseDayAnswer('de lunes a viernes', SUNDAY)).toEqual({ weekdays: 31, dates: [] });
+    expect(parseDayAnswer('cada día', SUNDAY)).toEqual({ weekdays: 127, dates: [] });
+  });
+
+  it('without a clock, dates are not understood (as before)', () => {
+    expect(parseDayAnswer('el 12')).toBeNull();
+    expect(parseDayAnswer('hoy')).toBeNull();
+  });
+});
+
+describe('dateOutOfRange and formatTripDays', () => {
+  const SUNDAY = new Date('2026-12-06T08:00:00Z');
+  const calendar = { firstServiceDate: '20261201', lastServiceDate: '20261231' };
+  it('accepts today and dates inside the calendar', () => {
+    expect(dateOutOfRange('2026-12-06', calendar, SUNDAY)).toBe(false);
+    expect(dateOutOfRange('2026-12-31', calendar, SUNDAY)).toBe(false);
+  });
+  it('refuses past dates and dates past the calendar', () => {
+    expect(dateOutOfRange('2026-12-05', calendar, SUNDAY)).toBe(true);
+    expect(dateOutOfRange('2027-01-02', calendar, SUNDAY)).toBe(true);
+  });
+  it('formats one-off and weekly days', () => {
+    expect(formatDate('2026-12-06')).toBe('el domingo 6 de diciembre');
+    expect(formatTripDays(64, '2026-12-06')).toBe('solo el domingo 6 de diciembre');
+    expect(formatTripDays(31, null)).toBe('de lunes a viernes');
   });
 });
 
@@ -330,6 +482,40 @@ describe('line watches', () => {
     expect(req.minutes).toBe(500);
     expect(parseTripRequest('Gavà a Sants a las 6 de la tarde').windows).toBeNull();
     expect(parseTripRequest('Gavà a Sants a las 6 de la tarde').minutes).toBe(1080);
+  });
+});
+
+describe('parseTripRequest with dates', () => {
+  const SUNDAY = new Date('2026-12-06T08:00:00Z');
+  const stations = [
+    ['71801', 'Barcelona-Sants'],
+    ['71706', 'Gavà'],
+  ].map(([id, name]) => ({ id, name, lat: 0, lon: 0 }) as unknown as Station);
+  it.each([
+    ['de Gavà a Sants a las 8, hoy', '2026-12-06', 480, null],
+    ['de Gavà a Sants mañana a las 7:50', '2026-12-07', 470, null],
+    ['de Gavà a Sants el 12 a las 8', '2026-12-12', 480, null],
+    [
+      'la R2S de Gavà a Sants, mañana por la mañana',
+      '2026-12-07',
+      null,
+      [{ start: 360, end: 600 }],
+    ],
+    ['de Gavà a Sants el martes 8 a las 9', '2026-12-08', 540, null],
+  ])('%s', (text, iso, minutes, windows) => {
+    const req = parseTripRequest(text, SUNDAY);
+    expect(req.dates).toEqual([iso]);
+    expect(req.minutes).toBe(minutes);
+    expect(req.windows).toEqual(windows);
+    expect(req.weekdays).toBeNull();
+    expect(resolveRoute(stations, req.route)).toMatchObject({ from: 'gava', to: 'sants' });
+  });
+
+  it('weekly days stay weekly, and without a clock there are no dates', () => {
+    const req = parseTripRequest('de Gavà a Sants a las 8 de lunes a viernes', SUNDAY);
+    expect(req.dates).toEqual([]);
+    expect(req.weekdays).toBe(31);
+    expect(parseTripRequest('de Gavà a Sants a las 8, hoy').dates).toEqual([]);
   });
 });
 

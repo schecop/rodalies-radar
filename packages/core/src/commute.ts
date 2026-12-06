@@ -20,6 +20,11 @@ export interface Commute {
   departureMin: number;
   /** Bitmask, Monday = 1 … Sunday = 64. */
   weekdays: number;
+  /**
+   * A one-off trip: only this service date ("YYYY-MM-DD", Madrid), and `weekdays` is its weekday.
+   * Null or missing: every week on `weekdays`.
+   */
+  onDate?: string | null;
   /** Start watching this many minutes before departure. */
   watchBeforeMin: number;
 }
@@ -35,7 +40,9 @@ export function weekdayBit(date: string): number {
   return 1 << iso;
 }
 
-export function runsOn(commute: Pick<Commute, 'weekdays'>, date: string): boolean {
+/** Whether a commute is watched on a service date ("YYYYMMDD"): its weekdays, or its one date. */
+export function runsOn(commute: Pick<Commute, 'weekdays' | 'onDate'>, date: string): boolean {
+  if (commute.onDate) return commute.onDate.replaceAll('-', '') === date;
   return (commute.weekdays & weekdayBit(date)) !== 0;
 }
 

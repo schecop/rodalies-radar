@@ -20,7 +20,9 @@ import {
   DEFAULT_WARNING_POLICY,
   EMPTY_WATCH_STATE,
   formatMinutes,
+  madridClock,
   nextTrains,
+  shiftDate,
   tripScope,
   withLive,
   type Alert,
@@ -174,7 +176,27 @@ export class Watcher {
       }
     }
     await this.unpinFinished();
+    await this.expireOneOffTrips(now);
     return { cards, notifications };
+  }
+
+  /**
+   * One-off trips (ADR-0006) are deleted once their service day is over: from 04:00 Madrid the
+   * next day, since after-midnight trains (and their delays) still belong to it. A trip watched or
+   * failed in this tick is kept; its card was unpinned above when its watch ended.
+   */
+  private async expireOneOffTrips(now: Date) {
+    const { date: today, seconds } = madridClock(now);
+    const firstLive = seconds >= 4 * 3600 ? today : shiftDate(today, -1);
+    const before = `${firstLive.slice(0, 4)}-${firstLive.slice(4, 6)}-${firstLive.slice(6)}`;
+    const busy = new Set([...this.seen].map((k) => k.split('|')[0]!));
+    for (const trip of await this.deps.repo.oneOffTripsBefore(before)) {
+      if (busy.has(trip.id) || this.failed.has(trip.id)) continue;
+      // Minimal data: the trip and its watches go; the user is not messaged.
+      if (await this.deps.repo.deleteTripById(trip.id)) {
+        this.log('trip expired', { pseudonym: trip.pseudonym });
+      }
+    }
   }
 
   /** Watches saved in this tick (tripId|serviceDate), and trips whose watch failed. */

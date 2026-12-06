@@ -3,7 +3,7 @@
  * random pseudonym for traces. `deleteUser` removes everything (cascades to trips, watches and
  * notifications).
  */
-import { and, eq, gte, sql } from 'drizzle-orm';
+import { and, eq, gte, isNotNull, lt, sql } from 'drizzle-orm';
 import { schema, type Db } from './db/index.ts';
 
 export type User = typeof schema.users.$inferSelect;
@@ -31,6 +31,8 @@ export interface TripDraft {
   windows?: { start: number; end: number }[] | null;
   minutes?: number;
   weekdays?: number;
+  /** A one-off trip ("hoy", "el 12"): this date only, "YYYY-MM-DD"; `weekdays` is its weekday. */
+  onDate?: string;
   /** Editing the time of this saved trip: the new train replaces it. */
   replaceTripId?: string;
 }
@@ -95,7 +97,7 @@ export type PendingAction =
       op: 'saveTrains';
       fromId: string;
       toId: string;
-      items: (PickedTrain & { weekdays: number })[];
+      items: (PickedTrain & { weekdays: number; onDate?: string })[];
       replaceTripId?: string;
     }
   | {
@@ -104,11 +106,14 @@ export type PendingAction =
       toId: string;
       windows: { start: number; end: number }[] | null;
       weekdays: number;
+      /** A one-off watch: this date only. */
+      onDate?: string;
       /** The lines followed; missing = every line serving the section. */
       lines?: string[];
     }
   | { op: 'setWindows'; tripId: string; windows: { start: number; end: number }[] | null }
-  | { op: 'setDays'; tripId: string; weekdays: number }
+  /** New days: weekly (`onDate` missing or null clears a date) or one date. */
+  | { op: 'setDays'; tripId: string; weekdays: number; onDate?: string | null }
   | { op: 'deleteTrip'; tripId: string };
 
 export class Repo {
@@ -165,7 +170,7 @@ export class Repo {
   async updateTrip(
     userId: string,
     tripId: string,
-    patch: Partial<Pick<Trip, 'weekdays' | 'windows'>>,
+    patch: Partial<Pick<Trip, 'weekdays' | 'windows' | 'onDate'>>,
   ): Promise<Trip | null> {
     const [row] = await this.db
       .update(schema.trips)
@@ -179,6 +184,27 @@ export class Repo {
     const rows = await this.db
       .delete(schema.trips)
       .where(and(eq(schema.trips.id, tripId), eq(schema.trips.userId, userId)))
+      .returning({ id: schema.trips.id });
+    return rows.length > 0;
+  }
+
+  /**
+   * One-off trips whose date is before `beforeDate` ("YYYY-MM-DD"), with the owner's pseudonym:
+   * past their day, they are deleted (minimal data, ADR-0006).
+   */
+  async oneOffTripsBefore(beforeDate: string): Promise<{ id: string; pseudonym: string }[]> {
+    return this.db
+      .select({ id: schema.trips.id, pseudonym: schema.users.pseudonym })
+      .from(schema.trips)
+      .innerJoin(schema.users, eq(schema.trips.userId, schema.users.id))
+      .where(and(isNotNull(schema.trips.onDate), lt(schema.trips.onDate, beforeDate)));
+  }
+
+  /** Deletes a trip whoever owns it (expiry); watches and notifications cascade. */
+  async deleteTripById(tripId: string): Promise<boolean> {
+    const rows = await this.db
+      .delete(schema.trips)
+      .where(eq(schema.trips.id, tripId))
       .returning({ id: schema.trips.id });
     return rows.length > 0;
   }

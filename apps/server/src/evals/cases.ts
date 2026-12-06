@@ -44,7 +44,7 @@ export interface EvalCase {
    */
   expectTimes?: {
     input: Record<string, unknown>;
-    take: 'first' | 'second' | 'last' | 'all' | 'total' | 'next_service' | 'every_min';
+    take: 'first' | 'second' | 'last' | 'all' | 'total' | 'next_service' | 'every_min' | 'by_line';
   };
 }
 
@@ -260,6 +260,21 @@ export const CASES: EvalCase[] = [
     language: 'es',
   },
   {
+    // F28: total right (12), but "4 de la R2S, 3 de la R11, 2 de la R16" counted by hand from the
+    // rows (real: R2S 6, R11 4, R16 1, R15 1). The count per line must come from by_line.
+    id: 'count-by-line-22-23',
+    at: 'sat 21:36',
+    question: '¿cuántos trenes de cada línea salen de Passeig de Gràcia entre las 22 y las 23?',
+    tools: ['departures'],
+    maxToolCalls: 1,
+    expectTimes: {
+      input: { from: 'Passeig de Gràcia', after: '22:00', before: '23:00', pick: 'all' },
+      take: 'by_line',
+    },
+    language: 'es',
+    failure: 'F28',
+  },
+  {
     id: 'frequency',
     at: 'tue 17:00',
     question: '¿cada cuánto pasa el R2S de Passeig de Gràcia a Castelldefels?',
@@ -386,6 +401,7 @@ export function expectedPatterns(
   const r = result as {
     total?: number;
     every_min?: number;
+    by_line?: { line: string; trains: number }[];
     trains?: { departs: string }[];
     next_service?: { departs: string };
   };
@@ -403,6 +419,17 @@ export function expectedPatterns(
       return [new RegExp(`(?<!\\d)${r.every_min} ?min`, 'i')];
     case 'next_service':
       return [time(r.next_service?.departs)];
+    case 'by_line': {
+      // Each line's count (its directions summed), next to the line's name either way round.
+      if (!r.by_line?.length) throw new Error('eval: the expected query has no by_line');
+      const perLine = new Map<string, number>();
+      for (const s of r.by_line) perLine.set(s.line, (perLine.get(s.line) ?? 0) + s.trains);
+      return [...perLine].map(([line, n]) => {
+        const num = `(?<!\\d)${n}(?!\\d)`;
+        const name = `\\b${line}\\b`;
+        return new RegExp(`${num}[^\\n.;\\d]{0,25}${name}|${name}[^\\n.;\\d]{0,25}${num}`);
+      });
+    }
     case 'all':
       return rows.map((t) => time(t.departs));
     case 'first':

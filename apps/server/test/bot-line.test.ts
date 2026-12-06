@@ -122,6 +122,81 @@ describe('bot: line watches (a section at varying times)', () => {
     expect((await saved()).trips[0]).toMatchObject({ kind: 'line', weekdays: 63 });
   });
 
+  // F30 (6 Dec 2026): "Hoy por la mañana" at the days step left the dialog for the agent.
+  // ADR-0006: it now saves a watch for that day only.
+  it('"hoy por la mañana" at the days step saves a one-off watch for today', async () => {
+    await say('/viaje');
+    await say('castelldefels');
+    await say('sants');
+    await tap('mode:line');
+    await tap('win:m');
+    expect(last()).toMatch(/Qué días/);
+    await say('Hoy por la mañana');
+    expect(asked).toEqual([]);
+    // NOW is Friday 4 Dec in Madrid.
+    expect(last()).toMatch(/Voy a vigilar:.*📅 <b>solo el viernes 4 de diciembre<\/b>/s);
+    expect(last()).not.toMatch(/cada semana/);
+    await confirm();
+    expect(last()).toMatch(/de 6:00 a 10:00<\/b>, <b>solo el viernes 4 de diciembre<\/b>/);
+    expect((await saved()).trips[0]).toMatchObject({
+      kind: 'line',
+      weekdays: 16,
+      onDate: '2026-12-04',
+    });
+  });
+
+  it('"mañana" alone at the days step is tomorrow, that day only', async () => {
+    await say('/viaje');
+    await say('castelldefels');
+    await say('sants');
+    await tap('mode:line');
+    await tap('win:m');
+    await say('mañana');
+    expect(last()).toMatch(/solo el sábado 5 de diciembre/);
+    await confirm();
+    expect((await saved()).trips[0]).toMatchObject({
+      kind: 'line',
+      weekdays: 32,
+      onDate: '2026-12-05',
+    });
+  });
+
+  it('one message: a line watch for one day ("por las mañanas, el lunes 7")', async () => {
+    await say('/viaje la R2S de Castelldefels a Sants, por las mañanas, el lunes 7');
+    expect(last()).toMatch(
+      /Voy a vigilar:.*🕐 <b>de 6:00 a 10:00<\/b>.*📅 <b>solo el lunes 7 de diciembre<\/b>/s,
+    );
+    await confirm();
+    expect((await saved()).trips[0]).toMatchObject({
+      kind: 'line',
+      windows: [{ start: 360, end: 600 }],
+      weekdays: 1,
+      onDate: '2026-12-07',
+    });
+    await say('/mis_viajes');
+    expect(last()).toMatch(/〰️ tramo R2S .*de 6:00 a 10:00, solo el lunes 7 de diciembre/);
+  });
+
+  it('a typed correction at the confirmation switches between one day and weekly', async () => {
+    await say('/viaje la R2S de Castelldefels a Sants, por las mañanas, de lunes a viernes');
+    expect(last()).toMatch(/📅 <b>de lunes a viernes<\/b>/);
+    await say('mejor solo mañana');
+    expect(last()).toMatch(/🕐 <b>de 6:00 a 10:00<\/b>.*📅 <b>solo el sábado 5 de diciembre<\/b>/s);
+    await say('no, de lunes a jueves');
+    expect(last()).toMatch(/📅 <b>de lunes a jueves<\/b>/);
+    await confirm();
+    expect((await saved()).trips[0]).toMatchObject({ weekdays: 15, onDate: null });
+  });
+
+  it('"mañana" in the hours answer is the date, not the morning', async () => {
+    await say('/viaje');
+    await say('castelldefels');
+    await say('sants');
+    await tap('mode:line');
+    await say('de 17 a 19, mañana');
+    expect(last()).toMatch(/🕐 <b>de 17:00 a 19:00<\/b>.*solo el sábado 5 de diciembre/s);
+  });
+
   it('a time at the mode question means one train', async () => {
     await say('/viaje');
     await say('castelldefels');

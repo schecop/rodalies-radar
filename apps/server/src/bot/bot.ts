@@ -22,6 +22,13 @@ import {
   parseTimeOfDay,
   parseTripRequest,
   parseWeekdays,
+  parseDayAnswer,
+  dateOutOfRange,
+  formatTripDays,
+  serviceDateOf,
+  takeDates,
+  usualTrainOn,
+  type TripRequest,
   resolveRoute,
   madridClock,
   nextTrains,
@@ -115,6 +122,7 @@ export function createBot(deps: BotDeps): Bot {
     if (d.windows !== undefined) out.windows = d.windows;
     if (d.minutes !== undefined) out.minutes = d.minutes;
     if (d.weekdays !== undefined) out.weekdays = d.weekdays;
+    if (d.onDate !== undefined) out.onDate = d.onDate;
     if (d.replaceTripId !== undefined) out.replaceTripId = d.replaceTripId;
     return out;
   };
@@ -135,8 +143,12 @@ export function createBot(deps: BotDeps): Bot {
     return 'asked';
   }
 
-  /** Next Monday-Friday date after today, to show a typical weekday timetable. */
-  function referenceDate(weekdays?: number): string {
+  /**
+   * The date whose timetable to show: a one-off trip's own date, else the next date after today
+   * on the trip's days (a weekday when it has any), as a typical timetable.
+   */
+  function referenceDate(weekdays?: number, onDate?: string): string {
+    if (onDate) return serviceDateOf(onDate);
     let d = shiftDate(madridClock(now()).date, 1);
     const wanted = weekdays && weekdays & 31 ? weekdays & 31 : (weekdays ?? 31);
     for (let i = 0; i < 7 && !(weekdayBit(d) & wanted); i++) d = shiftDate(d, 1);
@@ -150,6 +162,71 @@ export function createBot(deps: BotDeps): Bot {
     kb.text('Fines de semana', 'wd:96');
     if (selected) kb.row().text(`💾 Guardar: ${formatWeekdays(selected)}`, `wd:${selected}`);
     return kb;
+  }
+
+  // ── One-off dates (ADR-0006): "hoy", "mañana", "el 12" watch that day only ─────────────────
+
+  /** One date we can watch, or null after telling the user why not (several, past, no timetable). */
+  async function checkDate(ctx: Context, dates: string[]): Promise<string | null> {
+    if (dates.length > 1) {
+      await ctx.reply(t.oneDateOnly, html);
+      return null;
+    }
+    const date = dates[0]!;
+    const tt = deps.timetable();
+    if (dateOutOfRange(date, tt, now())) {
+      await ctx.reply(t.dateOutOfRange(date, tt.lastServiceDate), html);
+      return null;
+    }
+    return date;
+  }
+
+  /**
+   * A days answer: weekly days (`onDate` null) or one checked date. 'refused' when it named a date
+   * we cannot watch (the user was told), null when it is not a days answer.
+   */
+  async function daysFrom(
+    ctx: Context,
+    text: string,
+  ): Promise<{ weekdays: number; onDate: string | null } | 'refused' | null> {
+    const d = parseDayAnswer(text, now());
+    if (!d) return null;
+    if (!d.dates.length) return { weekdays: d.weekdays, onDate: null };
+    const onDate = await checkDate(ctx, d.dates);
+    return onDate ? { weekdays: weekdayBit(serviceDateOf(onDate)), onDate } : 'refused';
+  }
+
+  /**
+   * A one-off date anywhere in a message ("de 7 a 9, mañana"), checked, and the text without it,
+   * so "mañana" is not read as "por las mañanas" afterwards.
+   */
+  async function dateIn(
+    ctx: Context,
+    text: string,
+  ): Promise<{ onDate: string | null; refused: boolean; rest: string }> {
+    if (/\?/.test(text)) return { onDate: null, refused: false, rest: text };
+    const taken = takeDates(normalizeText(text), madridClock(now()).date);
+    if (!taken.dates.length) return { onDate: null, refused: false, rest: text };
+    const rest = taken.rest
+      .replace(/\bonedate\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const onDate = await checkDate(ctx, taken.dates);
+    return { onDate, refused: !onDate, rest };
+  }
+
+  /** The days of a one-message trip into the draft: weekly days win over a date. */
+  async function draftDays(ctx: Context, draft: TripDraft, req: TripRequest) {
+    if (req.weekdays !== null) {
+      draft.weekdays = req.weekdays;
+      delete draft.onDate;
+    } else if (req.dates.length) {
+      const onDate = await checkDate(ctx, req.dates);
+      if (onDate) {
+        draft.onDate = onDate;
+        draft.weekdays = weekdayBit(serviceDateOf(onDate));
+      }
+    }
   }
 
   async function afterFrom(ctx: Context, user: User, from: Station, draft: TripDraft) {
@@ -314,7 +391,7 @@ export function createBot(deps: BotDeps): Bot {
       return propose(ctx, user, { op: 'setWindows', tripId: draft.replaceTripId, windows });
     }
     if (draft.weekdays) {
-      return saveLine(ctx, user, fromId, toId, windows, draft.weekdays, draft.lines);
+      return saveLine(ctx, user, fromId, toId, windows, draft.weekdays, draft.lines, draft.onDate);
     }
     await deps.repo.setDialog(user.id, {
       kind: 'trip',
@@ -337,6 +414,7 @@ export function createBot(deps: BotDeps): Bot {
     windows: TimeWindow[] | null,
     weekdays: number,
     lines?: string[],
+    onDate?: string | null,
   ) {
     return propose(ctx, user, {
       op: 'saveLine',
@@ -344,6 +422,7 @@ export function createBot(deps: BotDeps): Bot {
       toId,
       windows,
       weekdays,
+      ...(onDate ? { onDate } : {}),
       ...(lines?.length ? { lines } : {}),
     });
   }
@@ -381,7 +460,14 @@ export function createBot(deps: BotDeps): Bot {
   async function doSaveLine(
     ctx: Context,
     user: User,
-    { fromId, toId, windows, weekdays, lines: chosen }: Extract<PendingAction, { op: 'saveLine' }>,
+    {
+      fromId,
+      toId,
+      windows,
+      weekdays,
+      lines: chosen,
+      onDate,
+    }: Extract<PendingAction, { op: 'saveLine' }>,
   ) {
     const lines = watchedLines(fromId, toId, chosen).join('/');
     const trip = await deps.repo.addTrip(user.id, {
@@ -390,15 +476,28 @@ export function createBot(deps: BotDeps): Bot {
       toStationId: toId,
       line: lines,
       weekdays,
+      onDate: onDate ?? null,
       windows,
     });
     await deps.repo.setDialog(user.id, { kind: 'saved', tripId: trip.id, at: now().getTime() });
-    log('line watch saved', { pseudonym: user.pseudonym, lines, windows: windows?.length ?? 0 });
+    log('line watch saved', {
+      pseudonym: user.pseudonym,
+      lines,
+      windows: windows?.length ?? 0,
+      oneOff: !!onDate,
+    });
     const kb = new InlineKeyboard()
       .text('📅 Cambiar días', `days:${trip.id}`)
       .text('🕐 Cambiar horas', `time:${trip.id}`);
     await ctx.reply(
-      t.lineSaved(lines, stationName(fromId), stationName(toId), formatWindows(windows), weekdays),
+      t.lineSaved(
+        lines,
+        stationName(fromId),
+        stationName(toId),
+        formatWindows(windows),
+        weekdays,
+        onDate,
+      ),
       { ...html, reply_markup: kb },
     );
   }
@@ -428,6 +527,7 @@ export function createBot(deps: BotDeps): Bot {
       toId: trip.toStationId,
       mode: 'line',
       weekdays: trip.weekdays,
+      ...(trip.onDate ? { onDate: trip.onDate } : {}),
       replaceTripId: trip.id,
     });
     const kb = windowKeyboard();
@@ -439,8 +539,8 @@ export function createBot(deps: BotDeps): Bot {
 
   /** Offers the trains near a time as buttons, and remembers them for "el segundo". */
   async function afterTime(ctx: Context, user: User, dialog: TimeDialog, minutes: number) {
-    const { fromId, toId, weekdays } = dialog;
-    const date = referenceDate(weekdays);
+    const { fromId, toId, weekdays, onDate } = dialog;
+    const date = referenceDate(weekdays, onDate);
     const at = new Date(serviceTimeToEpoch(date, Math.max(0, minutes - 45) * 60));
     const trains = nextTrains(deps.timetable(), fromId, toId, at, {
       limit: 12,
@@ -474,8 +574,14 @@ export function createBot(deps: BotDeps): Bot {
   }
 
   /** A train leaving at exactly this minute between the two stations on a typical day. */
-  function trainAt(fromId: string, toId: string, minutes: number, weekdays?: number) {
-    const date = referenceDate(weekdays);
+  function trainAt(
+    fromId: string,
+    toId: string,
+    minutes: number,
+    weekdays?: number,
+    onDate?: string,
+  ) {
+    const date = referenceDate(weekdays, onDate);
     return nextTrains(
       deps.timetable(),
       fromId,
@@ -503,13 +609,19 @@ export function createBot(deps: BotDeps): Bot {
     if (c.minutes !== undefined) {
       const listed = shown.find((x) => x.departureMin === c.minutes);
       if (listed) return listed;
-      const d = trainAt(dialog.fromId, dialog.toId, c.minutes, dialog.weekdays);
+      const d = trainAt(dialog.fromId, dialog.toId, c.minutes, dialog.weekdays, dialog.onDate);
       return d ? asPicked(d) : null;
     }
     if (c.trainNumber !== undefined) {
       const listed = shown.find((x) => x.trainNumber === c.trainNumber);
       if (listed) return listed;
-      const d = trainByNumber(dialog.fromId, dialog.toId, c.trainNumber, dialog.weekdays);
+      const d = trainByNumber(
+        dialog.fromId,
+        dialog.toId,
+        c.trainNumber,
+        dialog.weekdays,
+        dialog.onDate,
+      );
       return d ? asPicked(d) : null;
     }
     return null;
@@ -549,6 +661,7 @@ export function createBot(deps: BotDeps): Bot {
           trainNumber: item.trainNumber,
           departureMin: item.departureMin,
           weekdays: item.weekdays,
+          onDate: item.onDate ?? null,
         }),
       );
     }
@@ -575,8 +688,14 @@ export function createBot(deps: BotDeps): Bot {
   }
 
   /** The train with this number between the two stations on a typical day, if any. */
-  function trainByNumber(fromId: string, toId: string, number: string, weekdays?: number) {
-    const date = referenceDate(weekdays);
+  function trainByNumber(
+    fromId: string,
+    toId: string,
+    number: string,
+    weekdays?: number,
+    onDate?: string,
+  ) {
+    const date = referenceDate(weekdays, onDate);
     return nextTrains(deps.timetable(), fromId, toId, new Date(serviceTimeToEpoch(date, 0)), {
       limit: 400,
       horizonSec: 28 * 3600,
@@ -598,8 +717,9 @@ export function createBot(deps: BotDeps): Bot {
       ...train,
       ...draftOf(dialog),
     };
-    const days = weekdays ?? dialog.weekdays;
-    if (days) return saveTrip(ctx, user, next, days);
+    // Days picked with the train ("de lunes a miércoles el primero") are weekly.
+    if (weekdays) return saveTrip(ctx, user, next, weekdays);
+    if (dialog.weekdays) return saveTrip(ctx, user, next, dialog.weekdays, dialog.onDate);
     await deps.repo.setDialog(user.id, { ...next, selected: 0 });
     await ctx.reply(t.askWeekdays, { ...html, reply_markup: daysKeyboard(0) });
   }
@@ -609,13 +729,28 @@ export function createBot(deps: BotDeps): Bot {
     user: User,
     d: Extract<Dialog, { step: 'weekdays' }>,
     weekdays: number,
+    onDate?: string | null,
   ) {
-    const { line, trainNumber, departureMin } = d;
+    let train: PickedTrain = {
+      line: d.line,
+      trainNumber: d.trainNumber,
+      departureMin: d.departureMin,
+    };
+    // A one-off date: the train picked from a typical day may not run that day (a Sunday). Save
+    // the one that does, closest to the time picked.
+    if (onDate) {
+      const there = usualTrainOn(
+        deps.timetable(),
+        { fromStationId: d.fromId, toStationId: d.toId, ...train, weekdays, watchBeforeMin: 60 },
+        serviceDateOf(onDate),
+      );
+      if (there?.match === 'nearest') train = asPicked(there.departure);
+    }
     return propose(ctx, user, {
       op: 'saveTrains',
       fromId: d.fromId,
       toId: d.toId,
-      items: [{ line, trainNumber, departureMin, weekdays }],
+      items: [{ ...train, weekdays, ...(onDate ? { onDate } : {}) }],
       ...(d.replaceTripId ? { replaceTripId: d.replaceTripId } : {}),
     });
   }
@@ -624,10 +759,11 @@ export function createBot(deps: BotDeps): Bot {
     ctx: Context,
     user: User,
     a: Extract<PendingAction, { op: 'saveTrains' }>,
-    item: PickedTrain & { weekdays: number },
+    item: PickedTrain & { weekdays: number; onDate?: string },
   ) {
     const d = { ...a, ...item };
     const { weekdays } = item;
+    const onDate = item.onDate ?? null;
     if (d.replaceTripId) await deps.repo.deleteTrip(user.id, d.replaceTripId);
     const trip = await deps.repo.addTrip(user.id, {
       fromStationId: d.fromId,
@@ -636,21 +772,41 @@ export function createBot(deps: BotDeps): Bot {
       trainNumber: d.trainNumber,
       departureMin: d.departureMin,
       weekdays,
+      onDate,
     });
     await deps.repo.setDialog(user.id, { kind: 'saved', tripId: trip.id, at: now().getTime() });
-    log('trip saved', { pseudonym: user.pseudonym, line: d.line, edited: !!d.replaceTripId });
+    log('trip saved', {
+      pseudonym: user.pseudonym,
+      line: d.line,
+      edited: !!d.replaceTripId,
+      oneOff: !!onDate,
+    });
     const trips = await deps.repo.listTrips(user.id);
     const hasReturn = trips.some((x) => x.fromStationId === d.toId && x.toStationId === d.fromId);
     const kb = new InlineKeyboard().text('📅 Cambiar días', `days:${trip.id}`);
     if (!hasReturn) kb.text('↩️ Guardar la vuelta', `ret:${trip.id}`);
     await ctx.reply(
-      t.tripSaved(stationName(d.fromId), stationName(d.toId), d.line, d.departureMin, weekdays),
+      t.tripSaved(
+        stationName(d.fromId),
+        stationName(d.toId),
+        d.line,
+        d.departureMin,
+        weekdays,
+        onDate,
+      ),
       { ...html, reply_markup: kb },
     );
   }
 
-  function setDays(ctx: Context, user: User, tripId: string, weekdays: number) {
-    return propose(ctx, user, { op: 'setDays', tripId, weekdays });
+  /** New days for a saved trip: weekly (clears a one-off date) or one date (ADR-0006). */
+  function setDays(
+    ctx: Context,
+    user: User,
+    tripId: string,
+    weekdays: number,
+    onDate: string | null = null,
+  ) {
+    return propose(ctx, user, { op: 'setDays', tripId, weekdays, onDate });
   }
 
   // ── Human in the loop: show the change, do it only on "sí" ─────────────────────────────────
@@ -676,7 +832,12 @@ export function createBot(deps: BotDeps): Bot {
         return t.confirmSaveTrains(
           stationName(a.fromId),
           stationName(a.toId),
-          a.items.map((i) => ({ line: i.line, time: i.departureMin, weekdays: i.weekdays })),
+          a.items.map((i) => ({
+            line: i.line,
+            time: i.departureMin,
+            weekdays: i.weekdays,
+            onDate: i.onDate ?? null,
+          })),
           replacing,
         );
       }
@@ -689,6 +850,7 @@ export function createBot(deps: BotDeps): Bot {
           formatWindows(a.windows),
           a.weekdays,
           sectionNow(a.fromId, a.toId, lines),
+          a.onDate,
         );
       }
       case 'setWindows': {
@@ -697,7 +859,7 @@ export function createBot(deps: BotDeps): Bot {
       }
       case 'setDays': {
         const trip = await tripLabel(a.tripId);
-        return trip && t.confirmSetDays(trip, a.weekdays);
+        return trip && t.confirmSetDays(trip, a.weekdays, a.onDate);
       }
       case 'deleteTrip': {
         const trip = await tripLabel(a.tripId);
@@ -706,8 +868,10 @@ export function createBot(deps: BotDeps): Bot {
     }
   }
 
-  async function propose(ctx: Context, user: User, action: PendingAction) {
-    const text = await confirmText(user, action);
+  /** `note` goes above the confirmation, e.g. how «hoy» was understood (F30). */
+  async function propose(ctx: Context, user: User, action: PendingAction, note?: string) {
+    const body = await confirmText(user, action);
+    const text = body && note ? `${note}\n\n${body}` : body;
     if (!text) {
       await deps.repo.setDialog(user.id, null);
       return void (await ctx.reply(t.noTrips, html));
@@ -726,7 +890,7 @@ export function createBot(deps: BotDeps): Bot {
       case 'saveLine':
         return doSaveLine(ctx, user, a);
       case 'setDays':
-        return doSetDays(ctx, user, a.tripId, a.weekdays);
+        return doSetDays(ctx, user, a.tripId, a.weekdays, a.onDate ?? null);
       case 'setWindows': {
         const trip = await deps.repo.updateTrip(user.id, a.tripId, { windows: a.windows });
         await deps.repo.setDialog(
@@ -800,18 +964,20 @@ export function createBot(deps: BotDeps): Bot {
     if (a.op === 'deleteTrip') return cancelPending(ctx, user, a);
     const single = a.op === 'saveTrains' && a.items.length === 1 ? a.items[0]! : null;
     const weekdays = a.op === 'saveLine' ? a.weekdays : single?.weekdays;
+    const onDate = a.op === 'saveLine' ? a.onDate : single?.onDate;
+    const dated = onDate ? { onDate } : {};
     const replace =
       a.op === 'saveTrains' && a.replaceTripId ? { replaceTripId: a.replaceTripId } : {};
     if (what === 'lines' && a.op === 'saveLine') {
       const all = lineScope(deps.timetable(), a.fromId, a.toId).lines;
-      const base: TripDraft = { mode: 'line', windows: a.windows, weekdays: a.weekdays };
+      const base: TripDraft = { mode: 'line', windows: a.windows, weekdays: a.weekdays, ...dated };
       return askLines(ctx, user, a.fromId, a.toId, base, all);
     }
     if (what === 'st') {
       const base: TripDraft =
         a.op === 'saveLine'
-          ? { mode: 'line', windows: a.windows, weekdays: a.weekdays }
-          : { mode: 'train', ...replace, ...(weekdays ? { weekdays } : {}) };
+          ? { mode: 'line', windows: a.windows, weekdays: a.weekdays, ...dated }
+          : { mode: 'train', ...replace, ...(weekdays ? { weekdays } : {}), ...dated };
       return startTrip(ctx, user, '', base);
     }
     if (what === 'days') {
@@ -851,6 +1017,7 @@ export function createBot(deps: BotDeps): Bot {
         toId: a.toId,
         mode: 'line',
         weekdays: a.weekdays,
+        ...dated,
       });
       return void (await ctx.reply(t.askWindow(stationName(a.fromId), stationName(a.toId)), {
         ...html,
@@ -864,6 +1031,7 @@ export function createBot(deps: BotDeps): Bot {
       toId: a.toId,
       ...replace,
       ...(weekdays ? { weekdays } : {}),
+      ...dated,
     });
     await ctx.reply(t.askTime(stationName(a.fromId), stationName(a.toId)), html);
   }
@@ -886,33 +1054,53 @@ export function createBot(deps: BotDeps): Bot {
     }
     const asks = /\?/.test(text);
     if (!asks && a.op !== 'deleteTrip') {
-      // A correction typed straight away: apply it and ask again.
-      const days = parseWeekdays(text);
+      // A correction typed straight away: apply it and ask again. A date ("mejor mañana") makes
+      // it a one-off trip; weekly days ("de lunes a jueves") make it weekly again (ADR-0006).
+      const date = await dateIn(ctx, text);
+      if (date.refused) return;
+      const rest = date.rest;
+      const weekly = date.onDate ? null : parseWeekdays(rest);
+      const days = date.onDate !== null ? weekdayBit(serviceDateOf(date.onDate)) : weekly;
+      /** The days part of a proposal: a date, or weekly days that drop any date. */
+      const withDays = <T extends { weekdays: number; onDate?: string }>(
+        x: T,
+        mask: number,
+        onDate: string | null,
+      ) => {
+        const { onDate: _drop, ...weeklyX } = x;
+        void _drop;
+        return onDate ? { ...x, weekdays: mask, onDate } : { ...weeklyX, weekdays: mask };
+      };
       if (a.op === 'saveLine') {
         // "solo la R7", "la R7 de 8 a 10", "de lunes a jueves": every part they changed at once.
         const all = lineScope(deps.timetable(), a.fromId, a.toId).lines;
-        const lines = all.length > 1 ? linesOf(text, all) : null;
-        const w = windowsOf(text);
+        const lines = all.length > 1 ? linesOf(rest, all) : null;
+        const w = windowsOf(rest);
         if (lines || w || days !== null) {
-          return propose(ctx, user, {
+          const next = {
             ...a,
             ...(lines ? { lines } : {}),
             ...(w ? { windows: w.windows } : {}),
-            weekdays: w?.weekdays ?? days ?? a.weekdays,
-          });
+          };
+          // Weekly days written with the hours ("de 8 a 10 de lunes a jueves") win over a date.
+          if (w?.weekdays != null) return propose(ctx, user, withDays(next, w.weekdays, null));
+          return propose(ctx, user, days === null ? next : withDays(next, days, date.onDate));
         }
       }
       if (a.op === 'setWindows') {
-        const w = windowsOf(text);
+        const w = windowsOf(rest);
         if (w) return propose(ctx, user, { ...a, windows: w.windows });
       }
-      if (a.op === 'setDays' && days !== null) return propose(ctx, user, { ...a, weekdays: days });
+      if (a.op === 'setDays' && days !== null) {
+        return propose(ctx, user, { ...a, weekdays: days, onDate: date.onDate });
+      }
       if (a.op === 'saveTrains') {
-        const req = parseTripRequest(text);
-        const minutes = req.minutes ?? parseTimeOfDay(text);
+        const req = parseTripRequest(rest);
+        const minutes = req.minutes ?? parseTimeOfDay(rest);
         const single = a.items.length === 1 ? a.items[0]! : null;
         if (minutes !== null) {
           const weekdays = days ?? single?.weekdays;
+          const onDate = days !== null ? date.onDate : single?.onDate;
           return afterTime(
             ctx,
             user,
@@ -923,12 +1111,13 @@ export function createBot(deps: BotDeps): Bot {
               toId: a.toId,
               ...(a.replaceTripId ? { replaceTripId: a.replaceTripId } : {}),
               ...(weekdays ? { weekdays } : {}),
+              ...(onDate ? { onDate } : {}),
             },
             minutes,
           );
         }
         if (days !== null && single) {
-          return propose(ctx, user, { ...a, items: [{ ...single, weekdays: days }] });
+          return propose(ctx, user, { ...a, items: [withDays(single, days, date.onDate)] });
         }
       }
       // Other stations: start over with them, keeping the rest.
@@ -937,7 +1126,12 @@ export function createBot(deps: BotDeps): Bot {
         if (route) {
           const base: TripDraft =
             a.op === 'saveLine'
-              ? { mode: 'line', windows: a.windows, weekdays: a.weekdays }
+              ? {
+                  mode: 'line',
+                  windows: a.windows,
+                  weekdays: a.weekdays,
+                  ...(a.onDate ? { onDate: a.onDate } : {}),
+                }
               : { mode: 'train', ...(a.replaceTripId ? { replaceTripId: a.replaceTripId } : {}) };
           return startTrip(ctx, user, text, base);
         }
@@ -948,16 +1142,22 @@ export function createBot(deps: BotDeps): Bot {
     await ctx.reply(t.confirmUnclear, { ...html, reply_markup: confirmKeyboard(a, d.id) });
   }
 
-  async function doSetDays(ctx: Context, user: User, tripId: string, weekdays: number) {
-    const trip = await deps.repo.updateTrip(user.id, tripId, { weekdays });
+  async function doSetDays(
+    ctx: Context,
+    user: User,
+    tripId: string,
+    weekdays: number,
+    onDate: string | null = null,
+  ) {
+    const trip = await deps.repo.updateTrip(user.id, tripId, { weekdays, onDate });
     // Keep listening for a few more edits ("y mejor de 8 a 10").
     await deps.repo.setDialog(
       user.id,
       trip ? { kind: 'saved', tripId: trip.id, at: now().getTime() } : null,
     );
     if (!trip) return void (await ctx.reply(t.noTrips, html));
-    log('trip days changed', { pseudonym: user.pseudonym });
-    await ctx.reply(t.daysUpdated(label(trip), weekdays), html);
+    log('trip days changed', { pseudonym: user.pseudonym, oneOff: !!onDate });
+    await ctx.reply(t.daysUpdated(label(trip), weekdays, onDate), html);
   }
 
   async function editTime(ctx: Context, user: User, trip: Trip) {
@@ -967,6 +1167,7 @@ export function createBot(deps: BotDeps): Bot {
       fromId: trip.fromStationId,
       toId: trip.toStationId,
       weekdays: trip.weekdays,
+      ...(trip.onDate ? { onDate: trip.onDate } : {}),
       replaceTripId: trip.id,
     });
     await ctx.reply(
@@ -994,10 +1195,10 @@ export function createBot(deps: BotDeps): Bot {
     text: string,
     base: TripDraft = {},
   ): Promise<boolean> {
-    const req = parseTripRequest(text);
+    const req = parseTripRequest(text, now());
     const draft: TripDraft = { ...base };
     if (req.minutes !== null) draft.minutes = req.minutes;
-    if (req.weekdays !== null) draft.weekdays = req.weekdays;
+    await draftDays(ctx, draft, req);
     if (req.windows !== null) draft.windows = req.windows === 'all' ? null : req.windows;
     if (req.line) draft.namedLines = [req.line];
     // Hours without a train time ("por las mañanas") mean a line watch too.
@@ -1103,7 +1304,7 @@ export function createBot(deps: BotDeps): Bot {
     const kb = new InlineKeyboard();
     const lines = trips.map(
       (trip, i) =>
-        `${i + 1}. ${trip.kind === 'line' ? '〰️ ' : '🚆 '}${label(trip)}, ${formatWeekdays(trip.weekdays)}`,
+        `${i + 1}. ${trip.kind === 'line' ? '〰️ ' : '🚆 '}${label(trip)}, ${formatTripDays(trip.weekdays, trip.onDate)}`,
     );
     trips.forEach((trip, i) => {
       kb.text(`${i + 1} · 📅 Días`, `days:${trip.id}`)
@@ -1167,6 +1368,7 @@ export function createBot(deps: BotDeps): Bot {
           fromId: trip.toStationId,
           toId: trip.fromStationId,
           weekdays: trip.weekdays,
+          ...(trip.onDate ? { onDate: trip.onDate } : {}),
         });
         const back = tripScope(deps.timetable(), trip.toStationId, trip.fromStationId);
         if (back.lines.length === 0) {
@@ -1296,8 +1498,10 @@ export function createBot(deps: BotDeps): Bot {
     // Just saved, or editing days: a short answer naming days or a time edits the trip.
     if (dialog?.kind === 'saved' && now().getTime() - dialog.at > 30 * 60_000) dialog = null;
     if (dialog?.kind === 'saved' || dialog?.kind === 'days') {
-      const weekdays = parseWeekdays(text);
-      if (weekdays !== null) return setDays(ctx, user, dialog.tripId, weekdays);
+      // "solo hoy", "el 12": a one-off date; "lunes a jueves": weekly (ADR-0006).
+      const days = await daysFrom(ctx, text);
+      if (days === 'refused') return;
+      if (days) return setDays(ctx, user, dialog.tripId, days.weekdays, days.onDate);
       const saved =
         dialog.kind === 'saved' ? await deps.repo.getTrip(user.id, dialog.tripId) : null;
       if (saved?.kind === 'line' && !looksLikeQuestion(text)) {
@@ -1321,6 +1525,7 @@ export function createBot(deps: BotDeps): Bot {
               fromId: trip.fromStationId,
               toId: trip.toStationId,
               weekdays: trip.weekdays,
+              ...(trip.onDate ? { onDate: trip.onDate } : {}),
               replaceTripId: trip.id,
             },
             minutes,
@@ -1344,10 +1549,11 @@ export function createBot(deps: BotDeps): Bot {
       if (dialog.step === 'to') {
         const req = parseTripRequest(
           text.replace(/^\s*(a|al|hasta|hacia|to|cap a|fins a)\s+/i, ''),
+          now(),
         );
         const draft = draftOf(dialog);
         if (req.minutes !== null) draft.minutes = req.minutes;
-        if (req.weekdays !== null) draft.weekdays = req.weekdays;
+        await draftDays(ctx, draft, req);
         if (req.windows !== null) draft.windows = req.windows === 'all' ? null : req.windows;
         if (req.line) draft.namedLines = [req.line];
         if (req.mode === 'line' || (req.windows !== null && req.minutes === null))
@@ -1365,7 +1571,11 @@ export function createBot(deps: BotDeps): Bot {
       }
       if (dialog.step === 'time') {
         // "el segundo", "el de las 19:29", "de lunes a miércoles el primero, jueves y viernes el segundo".
-        const choices = parseTrainChoices(text);
+        // With the list shown, a bare "el 2" is the second train, not the 2nd of the month.
+        const nth = dialog.shown ? /^\s*(?:el\s+)?([1-6])\s*$/i.exec(text) : null;
+        const choices = nth
+          ? [{ weekdays: null, ordinal: Number(nth[1]) }]
+          : parseTrainChoices(text);
         const bareTime = choices?.length === 1 && choices[0]!.minutes !== undefined;
         // Before any list is shown, a bare time means "around then", not "that exact train".
         if (choices && !(bareTime && !dialog.shown)) {
@@ -1396,16 +1606,32 @@ export function createBot(deps: BotDeps): Bot {
           }
           // A bare time with no train at that minute: a new time to search around (below).
         }
-        // Days alone ("de lunes a jueves"): note them, the train comes next.
-        const days = parseWeekdays(text);
+        // Days alone ("de lunes a jueves", "mañana"): note them, the train comes next.
+        const date = await dateIn(ctx, text);
+        if (date.refused) return;
+        const days = date.onDate ? null : parseWeekdays(text);
         if (days !== null) {
-          await deps.repo.setDialog(user.id, { ...dialog, weekdays: days });
+          const { onDate: _drop, ...weekly } = dialog;
+          void _drop;
+          await deps.repo.setDialog(user.id, { ...weekly, weekdays: days });
           return void (await ctx.reply(t.daysNoted(days), html));
         }
-        const req = parseTripRequest(text);
-        const minutes = req.minutes ?? parseTimeOfDay(text);
+        const dated = date.onDate
+          ? { weekdays: weekdayBit(serviceDateOf(date.onDate)), onDate: date.onDate }
+          : null;
+        const req = parseTripRequest(date.rest);
+        const minutes = req.minutes ?? parseTimeOfDay(date.rest);
+        if (dated && minutes === null) {
+          await deps.repo.setDialog(user.id, { ...dialog, ...dated });
+          return void (await ctx.reply(t.daysNoted(dated.weekdays, dated.onDate), html));
+        }
         if (minutes !== null && !/\?/.test(text)) {
-          const next = req.weekdays !== null ? { ...dialog, weekdays: req.weekdays } : dialog;
+          const next =
+            req.weekdays !== null
+              ? { ...dialog, weekdays: req.weekdays }
+              : dated
+                ? { ...dialog, ...dated }
+                : dialog;
           return afterTime(ctx, user, next, minutes);
         }
         if (looksLikeQuestion(text)) {
@@ -1440,6 +1666,7 @@ export function createBot(deps: BotDeps): Bot {
             dialog.toId,
             choice[0]!.trainNumber,
             dialog.weekdays,
+            dialog.onDate,
           );
           if (d) return pickedTrain(ctx, user, timeDialog, asPicked(d), choice[0]!.weekdays);
         }
@@ -1468,17 +1695,25 @@ export function createBot(deps: BotDeps): Bot {
       if (dialog.step === 'lines') {
         const all = lineScope(deps.timetable(), dialog.fromId, dialog.toId).lines;
         const lines = /\?/.test(text) ? null : linesOf(text, all);
-        // Hours or days may come with the answer, or instead of it ("entre semana"): keep them.
-        const rest = withoutLines(text);
+        // Hours or days may come with the answer, or instead of it ("entre semana", "hoy"): keep them.
+        const date = await dateIn(ctx, withoutLines(text));
+        if (date.refused) return;
+        const rest = date.rest;
         const w = /\?/.test(text) ? null : windowsOf(rest);
         const days = parseWeekdays(rest);
         const draft: TripDraft = { ...draftOf(dialog) };
+        if (date.onDate) {
+          draft.onDate = date.onDate;
+          draft.weekdays = weekdayBit(serviceDateOf(date.onDate));
+        }
         if (w) {
           draft.windows = w.windows;
           if (w.weekdays !== null) draft.weekdays = w.weekdays;
         } else if (days !== null) draft.weekdays = days;
+        // Weekly days named win over a date.
+        if ((w?.weekdays ?? days) !== null) delete draft.onDate;
         if (lines) return afterLineMode(ctx, user, dialog.fromId, dialog.toId, { ...draft, lines });
-        if (w || days !== null) {
+        if (w || days !== null || date.onDate) {
           return askLines(ctx, user, dialog.fromId, dialog.toId, draft, all, t.noted);
         }
         if (looksLikeQuestion(text)) {
@@ -1489,10 +1724,19 @@ export function createBot(deps: BotDeps): Bot {
         return void (await ctx.reply(t.clarifyLines(all), html));
       }
       if (dialog.step === 'window') {
-        const w = windowsOf(text);
+        // "de 7 a 9, mañana": the date first, so "mañana" is not read as the morning.
+        const date = await dateIn(ctx, text);
+        if (date.refused) return;
+        const w = windowsOf(date.rest);
         if (w) {
           const draft = draftOf(dialog);
-          if (w.weekdays !== null) draft.weekdays = w.weekdays;
+          if (date.onDate) {
+            draft.onDate = date.onDate;
+            draft.weekdays = weekdayBit(serviceDateOf(date.onDate));
+          } else if (w.weekdays !== null) {
+            draft.weekdays = w.weekdays;
+            delete draft.onDate;
+          }
           return afterWindows(ctx, user, dialog.fromId, dialog.toId, w.windows, draft);
         }
         if (looksLikeQuestion(text)) {
@@ -1502,17 +1746,20 @@ export function createBot(deps: BotDeps): Bot {
         miss(user, 'window', 'no hours');
         return void (await ctx.reply(t.badWindow, html));
       }
+      // "hoy por la mañana", "mañana", "el 12": that day only (F30, ADR-0006); weekdays: weekly.
       if (dialog.step === 'lineDays') {
-        const weekdays = parseWeekdays(text);
-        if (weekdays !== null) {
+        const days = await daysFrom(ctx, text);
+        if (days === 'refused') return;
+        if (days !== null) {
           return saveLine(
             ctx,
             user,
             dialog.fromId,
             dialog.toId,
             dialog.windows,
-            weekdays,
+            days.weekdays,
             dialog.lines,
+            days.onDate,
           );
         }
         if (mentionsDays(text) && !/\?/.test(text)) {
@@ -1524,8 +1771,9 @@ export function createBot(deps: BotDeps): Bot {
         }
       }
       if (dialog.step === 'weekdays') {
-        const weekdays = parseWeekdays(text);
-        if (weekdays !== null) return saveTrip(ctx, user, dialog, weekdays);
+        const days = await daysFrom(ctx, text);
+        if (days === 'refused') return;
+        if (days !== null) return saveTrip(ctx, user, dialog, days.weekdays, days.onDate);
         if (mentionsDays(text) && !/\?/.test(text)) {
           miss(user, 'weekdays', 'no days');
           return void (await ctx.reply(t.askWeekdays, {

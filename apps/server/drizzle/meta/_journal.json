@@ -36,6 +36,13 @@
       "when": 1796497423198,
       "tag": "0004_card_pins",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796552197823,
+      "tag": "0005_one_day_trips",
+      "breakpoints": true
     }
   ]
 }

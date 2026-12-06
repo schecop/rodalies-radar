@@ -548,8 +548,14 @@ const departuresTool: ToolDef = {
       if (last) nextDayLast = { day: dateLabel(nextDate), ...scheduledJson(last, name(last)) };
     }
     const summary = summarizeDepartures(range);
-    // How often, for the whole range: to a destination (any line) or in one direction.
-    const every = toIds || summary.rows.length === 1 ? medianGapMin(range) : null;
+    // How often, for the whole range: to a destination (any line) or in one direction. Never
+    // across directions: a gap between trains going opposite ways is not a frequency (F28).
+    const oneDirection = summary.groupedBy === 'direction' && summary.rows.length === 1;
+    const every = toIds || oneDirection ? medianGapMin(range) : null;
+    // Per line and direction: when the rows do not show the whole range, and for any range or
+    // "all" question even when they do, so "how many of each line" is never counted by hand (F28).
+    const withByLine =
+      total > 0 && (total > rows.length || pick === 'all' || after !== null || before !== null);
     const nowSec = nowMs / 1000;
     const wholeDay = after === null && before === null && !fromNow;
     return {
@@ -589,8 +595,7 @@ const departuresTool: ToolDef = {
       ...(isToday ? { feed: feedStatus(ctx) } : {}),
       ...(every !== null ? { every_min: every } : {}),
       trains: rows.map(row),
-      // The rest of the range, summarised: only when the rows do not show all of it.
-      ...(total > rows.length
+      ...(withByLine
         ? {
             ...(summary.groupedBy === 'line' ? { by_line_grouping: 'line' } : {}),
             by_line: summary.rows.map((s) => ({
@@ -874,42 +879,39 @@ export function runTool(
   }
 }
 
-/** Fields that describe the moment the tool ran: stale in the next question. */
-const LIVE_KEYS = new Set([
-  'live',
-  'expected_departure',
-  'expected_arrival',
-  'feed',
-  'alerts',
-  'connection',
-  'status_now',
-  'trains_running',
-  'late_5min_or_more',
-  'cancelled',
-  'worst_delays',
-  'last_cancelled',
-  'last_running',
-]);
+/** Alert texts in a stored result: enough to recall what the incident was. */
+const STORED_ALERT_TEXT = 80;
+const STORED_ALERTS = 3;
 
 /**
- * A tool result as kept in the chat history for the next question: the timetable facts (times,
- * trains, what the result covered) without the live state, under `cap` characters. The model then
- * trusts what it answered before instead of disowning it (F26), and calls again for live data.
+ * A tool result as kept in the chat history for the next question, under `cap` characters: the
+ * timetable facts AND the live values (delays, feed, connection, line counts) as a snapshot of
+ * when it ran, with alert texts shortened. Without the live values the model saw its own answer
+ * quoting "+12 min" next to a result without delays and disowned it (F27); without the timetable
+ * facts it did the same with times (F26). The `stored` note says the values are from then: call
+ * again only for the current state.
  */
-export function compactForHistory(result: unknown, storedAt: Date, cap = 1200): unknown {
+export function compactForHistory(result: unknown, storedAt: Date, cap = 1600): unknown {
   if (typeof result !== 'object' || result === null || 'error' in result) return result;
-  const strip = (v: unknown): unknown =>
-    Array.isArray(v)
-      ? v.map(strip)
-      : v && typeof v === 'object'
-        ? Object.fromEntries(
-            Object.entries(v)
-              .filter(([k]) => !LIVE_KEYS.has(k))
-              .map(([k, x]) => [k, strip(x)]),
-          )
-        : v;
-  const out = strip(result) as Record<string, unknown>;
-  out.stored = `${formatMadridTime(storedAt.getTime())}, timetable facts, checked then; live delays and alerts not kept`;
+  const shorten = (v: unknown, key?: string): unknown => {
+    if (Array.isArray(v))
+      return (key === 'alerts' ? v.slice(0, STORED_ALERTS) : v).map((x) =>
+        shorten(x, key === 'alerts' ? 'alert' : undefined),
+      );
+    if (v && typeof v === 'object')
+      return Object.fromEntries(
+        Object.entries(v).map(([k, x]) => [
+          k,
+          key === 'alert' && k === 'text' && typeof x === 'string' && x.length > STORED_ALERT_TEXT
+            ? `${x.slice(0, STORED_ALERT_TEXT - 1)}…`
+            : shorten(x, k),
+        ]),
+      );
+    return v;
+  };
+  const out = shorten(result) as Record<string, unknown>;
+  const at = formatMadridTime(storedAt.getTime());
+  out.stored = `${at}: your earlier answer was checked with this data; live values (delays, alerts, feed) as of ${at}, trust what you said from them. Call again only for the current state`;
   // Over the cap: drop the summary first, then rows, keeping the end of a "last" list.
   let dropped = 0;
   const fromEnd = typeof out.shown !== 'string' || !out.shown.startsWith('last');
@@ -927,10 +929,16 @@ export function compactForHistory(result: unknown, storedAt: Date, cap = 1200): 
   }
   if (dropped) out.rows_dropped = dropped;
   if (JSON.stringify(out).length <= cap) return out;
-  // Still too long (no lists to shorten): keep the short fields and what the result covered.
+  // Still too long (no lists to shorten): keep the short fields, what the result covered and the
+  // feed state it was checked with.
   return Object.fromEntries(
     Object.entries(out).filter(
-      ([k, v]) => typeof v !== 'object' || v === null || k === 'covers' || k === 'service_ends',
+      ([k, v]) =>
+        typeof v !== 'object' ||
+        v === null ||
+        k === 'covers' ||
+        k === 'service_ends' ||
+        k === 'feed',
     ),
   );
 }

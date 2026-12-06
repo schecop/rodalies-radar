@@ -45,6 +45,26 @@ describe('eval cases', () => {
     expect(() => expectedPatterns({ trains: [] }, 'every_min')).toThrow(/every_min/);
   });
 
+  it('F28: by_line expects each line’s count, its directions summed, next to its name', () => {
+    const result = {
+      trains: [],
+      by_line: [
+        { line: 'R2S', towards: 'Aeroport', trains: 4 },
+        { line: 'R11', trains: 4 },
+        { line: 'R2S', towards: 'Sant Vicenç de Calders', trains: 2 },
+        { line: 'R16', trains: 1 },
+      ],
+    };
+    const patterns = expectedPatterns(result, 'by_line');
+    expect(patterns).toHaveLength(3);
+    const right = '6 de la R2S, R11: 4 y 1 de la R16.';
+    for (const p of patterns) expect(p.test(right)).toBe(true);
+    // The live failure: counted by hand from the rows.
+    const wrong = '4 de la R2S, 3 de la R11, 2 de la R16.';
+    expect(patterns.filter((p) => p.test(wrong))).toHaveLength(0);
+    expect(() => expectedPatterns({ trains: [] }, 'by_line')).toThrow(/by_line/);
+  });
+
   it('every case has a unique id and only asks for tools the agent has', () => {
     const ids = CASES.map((c) => c.id);
     expect(new Set(ids).size).toBe(ids.length);

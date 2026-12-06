@@ -365,7 +365,10 @@ describe('departures: whole-day questions with their coverage (F24, F26)', () =>
       more_before: true,
       more_after: true,
     });
-    expect(r).not.toHaveProperty('by_line'); // nothing beyond the rows to summarise
+    // F28: a range shown in full still carries its per-line counts.
+    expect(r.by_line).toEqual([
+      { line: 'R2S', towards: 'Barcelona-Sants', trains: 2, first: '20:12', last: '20:42' },
+    ]);
     const long = dep({ from: 'Gavà', after: '10:00', pick: 'all' });
     expect(long).toMatchObject({ total: 27, shown: 'first 12 of 27', more_after: false });
     expect(long.trains).toHaveLength(12);
@@ -458,6 +461,85 @@ describe('departures: whole-day questions with their coverage (F24, F26)', () =>
     expect(dep({ from: 'Gavà', after: '22:00' })).not.toHaveProperty('every_min');
   });
 
+  it('F28: "how many between X and Y" and "how often" come per line and direction', () => {
+    // Gavà, 22:00-23:00: R2S to Sants every 10 min, R2S to Castelldefels every 15, one R2N.
+    const b = createTimetableBuilder();
+    b.routes('route_id\n51T0007R2S\n51T0003R2N\n');
+    b.calendar('service_id,start_date,end_date\n5140L,20261207,20261207');
+    b.stops(
+      'stop_id,stop_name,stop_lat,stop_lon\n71705,Castelldefels,0,0\n71706,Gavà,0,0\n71801,Barcelona-Sants,0,0\n72400,Aeroport,0,0\n',
+    );
+    b.stopTimeLine('trip_id,arrival_time,departure_time,stop_id,stop_sequence');
+    const trips = ['route_id,service_id,trip_id'];
+    const hhmm = (m: number) =>
+      `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}:00`;
+    const trip = (id: string, route: string, stops: [string, number][]) => {
+      trips.push(`${route},5140L,${id}`);
+      stops.forEach(([stop, m], i) =>
+        b.stopTimeLine(`${id},${hhmm(m)},${hhmm(m)},${stop},${i + 1}`),
+      );
+    };
+    for (let i = 0; i < 6; i++) {
+      const m = 22 * 60 - 7 + i * 10; // Gavà at 22:03, 22:13 ... 22:53
+      trip(`5140L${28200 + i}R2S`, '51T0007R2S', [
+        ['71705', m],
+        ['71706', m + 10],
+        ['71801', m + 23],
+      ]);
+    }
+    for (let i = 0; i < 4; i++) {
+      const m = 22 * 60 - 10 + i * 15; // Gavà at 22:05, 22:20, 22:35, 22:50
+      trip(`5140L${28300 + i}R2S`, '51T0007R2S', [
+        ['71801', m],
+        ['71706', m + 15],
+        ['71705', m + 25],
+      ]);
+    }
+    trip('5140L25400R2N', '51T0003R2N', [
+      ['71706', 22 * 60 + 30],
+      ['72400', 22 * 60 + 50],
+    ]);
+    b.trips(trips.join('\n'));
+    const c = ctx({ timetable: b.build() });
+
+    const r = dep({ from: 'Gavà', after: '22:00', before: '23:00', pick: 'all' }, c);
+    expect(r).toMatchObject({ total: 11, shown: 'all 11' });
+    const byLine = r.by_line as {
+      line: string;
+      towards: string;
+      trains: number;
+      every_min?: number;
+    }[];
+    expect(byLine).toEqual([
+      expect.objectContaining({
+        line: 'R2S',
+        towards: 'Barcelona-Sants',
+        trains: 6,
+        every_min: 10,
+      }),
+      expect.objectContaining({ line: 'R2S', towards: 'Castelldefels', trains: 4, every_min: 15 }),
+      expect.objectContaining({ line: 'R2N', towards: 'Aeroport', trains: 1 }),
+    ]);
+    expect(byLine[2]).not.toHaveProperty('every_min'); // one train is not a frequency
+    // The counts per line add up to the rows, line by line.
+    for (const line of ['R2S', 'R2N']) {
+      const rows = r.trains.filter((t) => t.line === line).length;
+      const summed = byLine.filter((s) => s.line === line).reduce((n, s) => n + s.trains, 0);
+      expect(summed).toBe(rows);
+    }
+    // Three directions: no top-level gap mixing them (it would say "every 5 min").
+    expect(r).not.toHaveProperty('every_min');
+    // One line, both directions: still no top-level gap; per direction only.
+    const r2s = dep({ from: 'Gavà', line: 'R2S', after: '22:00', before: '23:00', pick: 'all' }, c);
+    expect(r2s).not.toHaveProperty('every_min');
+    expect((r2s.by_line as { every_min?: number }[]).map((s) => s.every_min)).toEqual([10, 15]);
+    // To a destination, one way only: the top-level gap is that direction's.
+    expect(dep({ from: 'Gavà', to: 'Sants', after: '22:00', pick: 'all' }, c)).toMatchObject({
+      total: 6,
+      every_min: 10,
+    });
+  });
+
   it('"already left" needs live data: with the feed down an earlier train is not called gone', () => {
     const down = ctx({ snapshot: null, feedDownSince: NOW.getTime() - 60_000 });
     expect(dep({ from: 'Gavà', pick: 'first' }, down).trains[0]).toMatchObject({
@@ -537,16 +619,19 @@ describe('departures: whole-day questions with their coverage (F24, F26)', () =>
 });
 
 describe('compactForHistory', () => {
-  it('keeps the timetable facts and drops the live state', () => {
+  const STORED =
+    /^07:25: your earlier answer was checked with this data; live values .* as of 07:25/;
+
+  it('F27: departures keeps the timetable facts and the live values as of when it ran', () => {
     const full = dep({ from: 'castelldefels', to: 'sants' });
     const kept = compactForHistory(full, NOW) as Res;
-    const text = JSON.stringify(kept);
-    expect(text).not.toMatch(/"live"|"feed"|"alerts"|expected_/);
     expect(kept).toMatchObject({
       from: 'Castelldefels',
       day: '2026-12-07 Mon',
       total: full.total,
-      stored: expect.stringMatching(/^07:25, timetable facts, checked then/),
+      feed: { live_data: 'ok' },
+      alerts: [{ text: 'Retrasos por una avería en Gavà.' }],
+      stored: expect.stringMatching(STORED),
     });
     expect(kept.trains[0]).toEqual({
       line: 'R2S',
@@ -554,14 +639,64 @@ describe('compactForHistory', () => {
       towards: 'Barcelona-Sants',
       departs: '07:32',
       arrives: '07:55',
+      live: '+8 min',
+      expected_departure: '07:40',
+      expected_arrival: '08:03',
     });
-    expect(text.length).toBeLessThanOrEqual(1200);
+    expect(JSON.stringify(kept).length).toBeLessThanOrEqual(1600);
+  });
+
+  it('F27: line_status keeps its counts, worst delays and alerts, with long texts shortened', () => {
+    const long = `Obras entre Gavà y Castelldefels: ${'servicio alternativo por carretera. '.repeat(10)}`;
+    const snap = snapshot();
+    snap.alerts.set('LONG', alert({ id: 'LONG', text: long }));
+    const full = run('line_status', { line: 'R2S' }, ctx({ snapshot: snap })).result;
+    const kept = compactForHistory(full, NOW) as Record<string, unknown>;
+    expect(kept).toMatchObject({
+      line: 'R2S',
+      feed: { live_data: 'ok' },
+      trains_running: 1,
+      late_5min_or_more: 1,
+      cancelled: 0,
+      worst_delays: [{ train: '28015', delay_min: 8 }],
+      alerts: [{ text: 'Retrasos por una avería en Gavà.' }, { kind: expect.any(String) }],
+      stored: expect.stringMatching(STORED),
+    });
+    const text = (kept.alerts as { text: string }[])[1]!.text;
+    expect(text.length).toBeLessThanOrEqual(80);
+    expect(text).toMatch(/^Obras entre Gavà y Castelldefels: .*…$/);
+  });
+
+  it('F27: plan_journey keeps live legs, the connection warning and the feed', () => {
+    const full = run('plan_journey', { from: 'Castelldefels', to: 'Aeroport' }).result;
+    const kept = compactForHistory(full, NOW) as Record<string, unknown>;
+    expect(JSON.stringify(kept).length).toBeLessThanOrEqual(1600);
+    expect(kept).toMatchObject({
+      feed: { live_data: 'ok' },
+      stored: expect.stringMatching(STORED),
+    });
+    // Over the cap, later journeys go first; the one the answer led with stays, live values included.
+    expect((kept.journeys as unknown[])[0]).toMatchObject({
+      departs: '07:32',
+      connection: expect.stringMatching(/^missed with live delays/),
+      legs: [{ live: '+8 min', expected_arrival: '08:03' }, { departs: '08:02' }],
+    });
+    // The feed outage is kept too: the stored copy never reads as "no incidents".
+    const down = ctx({ snapshot: null, feedDownSince: NOW.getTime() - 300_000 });
+    const keptDown = compactForHistory(
+      run('plan_journey', { from: 'Castelldefels', to: 'Sants' }, down).result,
+      NOW,
+    );
+    expect(keptDown).toMatchObject({
+      feed: { live_data: 'unavailable', since: '07:20' },
+      alerts: expect.stringMatching(/^unknown/),
+    });
   });
 
   it('stays under the cap, keeping the end of a "last" list', () => {
     const last = dep({ from: 'Gavà', pick: 'last' });
-    const kept = compactForHistory(last, NOW, 520) as Res;
-    expect(JSON.stringify(kept).length).toBeLessThanOrEqual(520);
+    const kept = compactForHistory(last, NOW, 800) as Res;
+    expect(JSON.stringify(kept).length).toBeLessThanOrEqual(800);
     expect(kept.rows_dropped).toBeGreaterThan(0);
     expect(times(kept).at(-1)).toBe('00:15');
     // Nothing left to shorten: still says what it covered.

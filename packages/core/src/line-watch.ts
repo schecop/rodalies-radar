@@ -67,7 +67,7 @@ export interface ActiveLineWindow {
  * window, so an incident is known before the commuter leaves home.
  */
 export function activeLineWindow(
-  watch: { weekdays: number; windows: TimeWindow[] | null },
+  watch: { weekdays: number; onDate?: string | null; windows: TimeWindow[] | null },
   now: Date,
   leadMin = 30,
 ): ActiveLineWindow | null {

@@ -215,4 +215,74 @@ describe('watcher', () => {
     await watcher().tick(feed({ delaySec: 0 }, at('08:30')), at('08:30'));
     expect(messages).toEqual([]);
   });
+
+  // ADR-0006: a trip for one day ("hoy", "el 4").
+  describe('one-off trips', () => {
+    const friday = (hhmm: string) => new Date(`2026-12-04T${hhmm}:00+01:00`);
+    const saturday = (hhmm: string) => new Date(`2026-12-05T${hhmm}:00+01:00`);
+    let oneOffId: string;
+
+    beforeEach(async () => {
+      await repo.db.delete(schema.trips);
+      const trip = await repo.addTrip(userId, {
+        fromStationId: '71705',
+        toStationId: '71801',
+        line: 'R2S',
+        trainNumber: '28015',
+        departureMin: 7 * 60 + 32,
+        // Its weekday bit says Monday-Friday; the date wins.
+        weekdays: 31,
+        onDate: '2026-12-04',
+      });
+      oneOffId = trip.id;
+    });
+
+    it('is watched on its date only', async () => {
+      await watcher().tick(feed('missing', friday('06:40')), friday('06:40'));
+      expect(card().html).toMatch(/R2S 28015.*Castelldefels 07:32/);
+      messages = [];
+      // Monday 7 is a weekday of its mask, but not its date.
+      await watcher().tick(feed({ delaySec: 600 }, at('07:20')), at('07:20'));
+      expect(messages).toEqual([]);
+    });
+
+    it('unpins its card when the watch ends, and is deleted once its service day is over', async () => {
+      const logs: { message: string; extra?: Record<string, unknown> }[] = [];
+      const pins: string[] = [];
+      sender.pin = async (_chat, id) => void pins.push(`pin ${id}`);
+      sender.unpin = async (_chat, id) => void pins.push(`unpin ${id}`);
+      const w = new Watcher({
+        repo,
+        timetable: () => timetable,
+        network: RODALIES,
+        sender,
+        log: (message, extra) => void logs.push({ message, ...(extra ? { extra } : {}) }),
+      });
+      const weekly = await repo.addTrip(userId, {
+        fromStationId: '71705',
+        toStationId: '71801',
+        line: 'R2S',
+        trainNumber: '28015',
+        departureMin: 7 * 60 + 32,
+        weekdays: 31,
+      });
+      await w.tick(feed('missing', friday('06:40')), friday('06:40'));
+      await w.tick(feed({ delaySec: 0 }, friday('09:30')), friday('09:30'));
+      // Both trips' cards (weekly and one-off) were pinned and unpinned.
+      expect(pins.filter((p) => p.startsWith('unpin'))).toHaveLength(2);
+      // After midnight the service day may still run: kept until 04:00.
+      await w.tick(feed({}, saturday('03:00')), saturday('03:00'));
+      expect((await repo.listTrips(userId)).map((t) => t.id).sort()).toEqual(
+        [oneOffId, weekly.id].sort(),
+      );
+      await w.tick(feed({}, saturday('04:00')), saturday('04:00'));
+      expect((await repo.listTrips(userId)).map((t) => t.id)).toEqual([weekly.id]);
+      // Its watches went with it; the log names the pseudonym only.
+      expect(await repo.getWatch(oneOffId, '20261204')).toBeNull();
+      const expired = logs.filter((l) => l.message === 'trip expired');
+      expect(expired).toHaveLength(1);
+      expect(Object.keys(expired[0]!.extra!)).toEqual(['pseudonym']);
+      expect(messages.filter((m) => !m.html.startsWith('🚆'))).toEqual([]);
+    });
+  });
 });

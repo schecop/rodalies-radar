@@ -118,6 +118,96 @@ describe('bot', () => {
     ).toBe(true);
   });
 
+  // F30, ADR-0006: "hoy" at the days step saves a trip for that day only.
+  it('"avui" at the days step of a train saves a one-off trip for today', async () => {
+    await bot.handleUpdate(textUpdate('/viaje'));
+    await bot.handleUpdate(textUpdate('castelldefels'));
+    await bot.handleUpdate(textUpdate('sants'));
+    await bot.handleUpdate(callbackUpdate('mode:train'));
+    await bot.handleUpdate(textUpdate('a las 7:50'));
+    await bot.handleUpdate(callbackUpdate('tr:R2S:28015:452'));
+    expect(texts(sent).at(-1)).toMatch(/Qué días/);
+    await bot.handleUpdate(textUpdate('avui'));
+    expect(texts(sent).at(-1)).toMatch(
+      /Voy a guardar:.*R2S de las 07:32.*<b>solo el viernes 4 de diciembre<\/b>/s,
+    );
+    expect(texts(sent).at(-1)).not.toMatch(/cada semana/);
+    await confirm();
+    expect(texts(sent).at(-1)).toMatch(
+      /Guardado: .*solo el viernes 4 de diciembre<\/b>\. Pasado ese día, lo borro\./s,
+    );
+    const [user] = await repo.db.select().from(schema.users);
+    expect(await repo.listTrips(user!.id)).toMatchObject([
+      { weekdays: 16, onDate: '2026-12-04', trainNumber: '28015' },
+    ]);
+  });
+
+  describe('one-off trips (ADR-0006)', () => {
+    const user = async () => (await repo.db.select().from(schema.users))[0]!;
+
+    it('one message: "/viaje … mañana" picks from that day\'s timetable and saves that day only', async () => {
+      await bot.handleUpdate(textUpdate('/viaje de Castelldefels a Sants mañana a las 7:30'));
+      expect(texts(sent).at(-1)).toMatch(/Trenes directos/);
+      await bot.handleUpdate(callbackUpdate(lastButtons(sent)[0]!.data));
+      // No days question: the date was in the message.
+      expect(texts(sent).at(-1)).toMatch(/Voy a guardar:.*solo el sábado 5 de diciembre/s);
+      await confirm();
+      const [trip] = await repo.listTrips((await user()).id);
+      expect(trip).toMatchObject({ kind: 'train', weekdays: 32, onDate: '2026-12-05' });
+    });
+
+    it('/mis_viajes shows the date, and the days can switch between one-off and weekly', async () => {
+      const { user: u } = await repo.touchUser(42);
+      const trip = await repo.addTrip(u.id, {
+        fromStationId: '71705',
+        toStationId: '71801',
+        line: 'R2S',
+        trainNumber: '28015',
+        departureMin: 452,
+        weekdays: 64,
+        onDate: '2026-12-06',
+      });
+      await bot.handleUpdate(textUpdate('/mis_viajes'));
+      expect(texts(sent).at(-1)).toMatch(/R2S de las 07:32.*, solo el domingo 6 de diciembre/);
+
+      // One-off → weekly with the day buttons.
+      await bot.handleUpdate(callbackUpdate(`days:${trip.id}`));
+      await bot.handleUpdate(callbackUpdate('wd:31'));
+      expect(texts(sent).at(-1)).toMatch(/cambiar los días .* a <b>de lunes a viernes<\/b>/);
+      await confirm();
+      expect(await repo.getTrip(u.id, trip.id)).toMatchObject({ weekdays: 31, onDate: null });
+
+      // Weekly → one-off, typed right after ("solo el lunes 7").
+      await bot.handleUpdate(textUpdate('solo el lunes 7'));
+      expect(texts(sent).at(-1)).toMatch(/a <b>solo el lunes 7 de diciembre<\/b>/);
+      await confirm();
+      expect(texts(sent).at(-1)).toMatch(/queda <b>solo el lunes 7 de diciembre<\/b>/);
+      expect(await repo.getTrip(u.id, trip.id)).toMatchObject({
+        weekdays: 1,
+        onDate: '2026-12-07',
+      });
+    });
+
+    it('refuses several dates, and dates out of the timetable, and asks again', async () => {
+      await bot.handleUpdate(textUpdate('/viaje'));
+      await bot.handleUpdate(textUpdate('castelldefels'));
+      await bot.handleUpdate(textUpdate('sants'));
+      await bot.handleUpdate(callbackUpdate('mode:train'));
+      await bot.handleUpdate(textUpdate('a las 7:50'));
+      await bot.handleUpdate(callbackUpdate('tr:R2S:28015:452'));
+      await bot.handleUpdate(textUpdate('hoy y mañana'));
+      expect(texts(sent).at(-1)).toMatch(/un día suelto.*no varias fechas/s);
+      // The test timetable ends on Monday 7 Dec.
+      await bot.handleUpdate(textUpdate('el 20'));
+      expect(texts(sent).at(-1)).toMatch(
+        /No puedo vigilar el domingo 20 de diciembre: el horario de Renfe que tengo llega hasta el lunes 7 de diciembre/,
+      );
+      expect((await user()).dialog).toMatchObject({ kind: 'trip', step: 'weekdays' });
+      await bot.handleUpdate(textUpdate('el domingo'));
+      expect(texts(sent).at(-1)).toMatch(/Voy a guardar:.*<b>los domingos<\/b>/s);
+    });
+  });
+
   it('asks with buttons when a station name is ambiguous, and refuses trips with no direct train', async () => {
     await bot.handleUpdate(textUpdate('/viaje'));
     await bot.handleUpdate(textUpdate('barcelona'));

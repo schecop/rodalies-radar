@@ -439,13 +439,25 @@ export class Agent {
   private async myTrips(user: User, tt: Timetable): Promise<SavedTripInfo[]> {
     const name = (id: string) => tt.stations.get(id)?.name ?? id;
     const days: Record<number, string> = { 31: 'Mon-Fri', 127: 'every day', 96: 'weekends' };
+    const WEEKDAY_EN = [
+      'Monday',
+      'Tuesday',
+      'Wednesday',
+      'Thursday',
+      'Friday',
+      'Saturday',
+      'Sunday',
+    ];
     const hhmm = (m: number) => formatMinutes(m % 1440);
     return (await this.deps.repo.listTrips(user.id)).map((t) => {
       const base = {
         from: name(t.fromStationId),
         to: name(t.toStationId),
         line: t.line,
-        days: days[t.weekdays] ?? `mask ${t.weekdays}`,
+        // A one-off trip (ADR-0006) is watched that date only, then deleted.
+        days: t.onDate
+          ? `only on ${t.onDate} (${WEEKDAY_EN[Math.log2(t.weekdays)] ?? '?'}), not weekly`
+          : (days[t.weekdays] ?? `mask ${t.weekdays}`),
       };
       if (t.kind === 'line' || t.trainNumber === null || t.departureMin === null) {
         const hours = t.windows?.length

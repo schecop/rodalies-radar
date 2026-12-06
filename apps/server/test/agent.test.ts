@@ -100,14 +100,17 @@ describe('agent', () => {
     const second = llm.requests.at(-1)!.messages;
     const types = (ms: typeof second) => ms.map((m) => m.content.map((b) => b.type).join());
     expect(types(second)).toEqual(['text', 'tool_call', 'tool_result', 'text', 'text']);
-    // The kept result has the timetable facts, not the live state of 07:25.
+    // The kept result has the timetable facts and the live state as of 07:25 (F27).
     const kept = JSON.parse((second[2]!.content[0] as { content: string }).content);
     expect(kept).toMatchObject({
       from: 'Castelldefels',
       to: 'Barcelona-Sants',
-      stored: expect.stringMatching(/^07:25, timetable facts, checked then/),
+      feed: expect.any(Object),
+      stored: expect.stringMatching(
+        /^07:25: your earlier answer was checked with this data; live values .* as of 07:25/,
+      ),
     });
-    expect(JSON.stringify(kept)).not.toMatch(/"live"|"feed"|"alerts"/);
+    expect(kept.trains[0]).toHaveProperty('live');
     expect(second[3]!.content[0]).toMatchObject({ text: 'El último es el **R2S de las 22:32**.' });
 
     // A turn without tools becomes the latest: the earlier tool pair is dropped, text stays.

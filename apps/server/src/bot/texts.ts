@@ -2,10 +2,13 @@
  * User-facing texts (Spanish first; Catalan later). Templates, not an LLM: the warning path must
  * be fast and predictable. HTML parse mode: escape anything that comes from data.
  */
-import { formatMinutes, formatWeekdays } from '@rodalies-radar/core';
+import { formatDate, formatMinutes, formatTripDays, formatWeekdays } from '@rodalies-radar/core';
 
 export const esc = (s: string) =>
   s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
+/** A one-off trip: said when saved (minimal data, ADR-0006). */
+const ONCE = ' Pasado ese día, lo borro.';
 
 export const UNOFFICIAL =
   'ℹ️ Bot <b>no oficial</b>, hecho por un usuario. No está afiliado a Renfe ni a Rodalies de Catalunya. Usa sus datos abiertos en tiempo real, que a veces llegan tarde o incompletos.';
@@ -75,8 +78,9 @@ export const lineSaved = (
   to: string,
   windows: string,
   weekdays: number,
+  onDate?: string | null,
 ) =>
-  `✅ Vigilo la <b>${esc(lines)}</b> entre <b>${esc(from)} y ${esc(to)}</b> (en los dos sentidos), <b>${windows}</b>, <b>${formatWeekdays(weekdays)}</b>.
+  `✅ Vigilo la <b>${esc(lines)}</b> entre <b>${esc(from)} y ${esc(to)}</b> (en los dos sentidos), <b>${windows}</b>, <b>${formatTripDays(weekdays, onDate)}</b>.${onDate ? ONCE : ''}
 
 Te avisaré con sonido si hay una incidencia en tu tramo, si los trenes van mal (retrasos de 10 min o más, cancelaciones) o si Renfe deja de dar datos en tiempo real.${windows === 'todo el día' ? '' : ' Media hora antes de cada franja te mando una tarjeta silenciosa con el estado del tramo y los próximos trenes.'}
 
@@ -112,8 +116,18 @@ export const clarifyDays =
   'No he entendido los días de cada tren. Escríbelo así: «de lunes a miércoles el primero, jueves y viernes el segundo».';
 export const trainNotListed = (time: string) =>
   `No veo ningún tren directo que salga a las ${time}. Toca uno de la lista o dime otra hora.`;
-export const daysNoted = (mask: number) =>
-  `Vale, <b>${formatWeekdays(mask)}</b>. Ahora toca tu tren en la lista (o escríbelo: «el de las 7:38»).`;
+/** «hoy y mañana»: a trip watches one date, or weekdays every week. */
+export const oneDateOnly =
+  '📅 Puedo vigilar <b>un día suelto</b> o unos días <b>cada semana</b>, pero no varias fechas a la vez. Dime un solo día («hoy», «el 12») o unos días de la semana («lunes y martes»).';
+/** A date before today or past Renfe's published timetable. */
+export const dateOutOfRange = (iso: string, last: string | null) =>
+  `📅 No puedo vigilar ${formatDate(iso)}: ${
+    last
+      ? `el horario de Renfe que tengo llega hasta ${formatDate(`${last.slice(0, 4)}-${last.slice(4, 6)}-${last.slice(6)}`)}`
+      : 'no tengo su horario'
+  }, y no vigilo días pasados. Dime otro día («mañana», «el 12») o unos días de la semana.`;
+export const daysNoted = (mask: number, onDate?: string | null) =>
+  `Vale, <b>${formatTripDays(mask, onDate)}</b>. Ahora toca tu tren en la lista (o escríbelo: «el de las 7:38»).`;
 export const tripsSaved = (
   from: string,
   to: string,
@@ -133,15 +147,22 @@ export const askWeekdays =
   '📅 ¿Qué días lo coges? Toca los días y «Guardar», o escríbelo: «lunes a miércoles», «L, X y V», «todos menos el viernes».';
 export const askEditDays = (trip: string) =>
   `📅 ¿Qué días coges el ${trip}? Toca los días y «Guardar», o escríbelo («lunes a jueves»).`;
-export const daysUpdated = (trip: string, mask: number) =>
-  `✏️ Hecho: el ${trip} queda <b>${formatWeekdays(mask)}</b>.`;
+export const daysUpdated = (trip: string, mask: number, onDate?: string | null) =>
+  `✏️ Hecho: el ${trip} queda <b>${formatTripDays(mask, onDate)}</b>.${onDate ? ONCE : ''}`;
 export const pickTripForDays = (mask: number) =>
   `¿A qué trayecto le pongo <b>${formatWeekdays(mask)}</b>?`;
 export const noDaysSelected = 'Marca al menos un día.';
 export const leftDialog =
   '<i>(He dejado a medias el alta del trayecto; /viaje para empezarla de nuevo.)</i>';
-export const tripSaved = (from: string, to: string, line: string, time: number, weekdays: number) =>
-  `✅ Guardado: <b>${esc(line)} de las ${formatMinutes(time)}</b>, ${esc(from)} → ${esc(to)}, <b>${formatWeekdays(weekdays)}</b>.
+export const tripSaved = (
+  from: string,
+  to: string,
+  line: string,
+  time: number,
+  weekdays: number,
+  onDate?: string | null,
+) =>
+  `✅ Guardado: <b>${esc(line)} de las ${formatMinutes(time)}</b>, ${esc(from)} → ${esc(to)}, <b>${formatTripDays(weekdays, onDate)}</b>.${onDate ? ONCE : ''}
 
 Te mandaré una tarjeta <b>silenciosa</b> una hora antes con el estado real de tu tren, y solo te avisaré con sonido si algo te obliga a cambiar de plan.
 
@@ -155,14 +176,14 @@ export const tripLabel = (line: string, time: number, from: string, to: string) 
 export const confirmSaveTrains = (
   from: string,
   to: string,
-  items: { line: string; time: number; weekdays: number }[],
+  items: { line: string; time: number; weekdays: number; onDate?: string | null }[],
   replacing: string | null,
 ) =>
   `📝 ${replacing ? `Voy a cambiar el ${replacing} por` : 'Voy a guardar'}:
 ${items
   .map(
     (i) =>
-      `🚆 <b>${esc(i.line)} de las ${formatMinutes(i.time)}</b>, ${esc(from)} → ${esc(to)}, <b>${formatWeekdays(i.weekdays)}</b>`,
+      `🚆 <b>${esc(i.line)} de las ${formatMinutes(i.time)}</b>, ${esc(from)} → ${esc(to)}, <b>${formatTripDays(i.weekdays, i.onDate)}</b>`,
   )
   .join('\n')}
 
@@ -175,17 +196,18 @@ export const confirmSaveLine = (
   weekdays: number,
   /** What Renfe says now about the section (nowOnSection), or ''. */
   now = '',
+  onDate?: string | null,
 ) =>
   `📝 Voy a vigilar:
 〰️ la <b>${esc(lines)}</b> entre <b>${esc(from)} y ${esc(to)}</b> (en los dos sentidos)
 🕐 <b>${windows}</b>
-📅 <b>${formatWeekdays(weekdays)}</b>${now}
+📅 <b>${formatTripDays(weekdays, onDate)}</b>${now}
 
 ¿Está bien? Toca «Sí», o dime qué cambio («de 8 a 10», «solo de lunes a jueves»).`;
 export const confirmSetWindows = (trip: string, windows: string) =>
   `📝 Voy a cambiar las horas del ${trip.replace(/, .*$/, '')} a <b>${windows}</b>. ¿Está bien?`;
-export const confirmSetDays = (trip: string, mask: number) =>
-  `📝 Voy a cambiar los días del ${trip} a <b>${formatWeekdays(mask)}</b>. ¿Está bien?`;
+export const confirmSetDays = (trip: string, mask: number, onDate?: string | null) =>
+  `📝 Voy a cambiar los días del ${trip} a <b>${formatTripDays(mask, onDate)}</b>. ¿Está bien?`;
 export const confirmDeleteTrip = (trip: string) =>
   `🗑️ Voy a quitar el ${trip}. Dejaré de avisarte de él. ¿Seguro?`;
 export const confirmUnclear =

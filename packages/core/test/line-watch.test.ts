@@ -43,6 +43,15 @@ describe('activeLineWindow', () => {
     // 00:15 on Tuesday belongs to Monday's service day.
     expect(activeLineWindow(allDay, at('2026-12-08T00:15:00'))?.date).toBe('20261207');
   });
+
+  it('a one-off watch is active on its service date only, past midnight included (ADR-0006)', () => {
+    const once = { weekdays: 1, onDate: '2026-12-07', windows: null };
+    expect(activeLineWindow(once, at('2026-12-07T13:00:00'))?.date).toBe('20261207');
+    expect(activeLineWindow(once, at('2026-12-08T00:15:00'))?.date).toBe('20261207');
+    // Next Monday has the same weekday, but not the date.
+    expect(activeLineWindow(once, at('2026-12-14T13:00:00'))).toBeNull();
+    expect(activeLineWindow({ ...once, weekdays: MON_FRI }, at('2026-12-08T13:00:00'))).toBeNull();
+  });
 });
 
 const dep = (live: LiveDeparture['live']) => ({ live }) as LiveDeparture;
