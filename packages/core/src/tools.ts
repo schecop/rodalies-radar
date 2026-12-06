@@ -14,12 +14,17 @@ import {
 } from './policy.ts';
 import { isDisrupted, lineScope, sectionHealth } from './line-watch.ts';
 import {
+  departuresOnDay,
   formatMadridTime,
   lineFamily,
   madridClock,
   nextTrains,
   serviceTimeToEpoch,
+  medianGapMin,
+  shiftDate,
+  summarizeDepartures,
   withLive,
+  type Departure,
   type LiveDeparture,
 } from './departures.ts';
 import { weekdayBit } from './commute.ts';
@@ -106,8 +111,62 @@ function cityStations(ctx: ToolContext, query: unknown): Station[] | null {
 const WEEKDAY_EN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 /** "2026-12-07 Mon": the service day a result is for (weekend timetables differ). */
 function dayLabel(at: Date): string {
-  const d = madridClock(at).date;
+  return dateLabel(madridClock(at).date);
+}
+
+/** "20261207" → "2026-12-07 Mon". */
+function dateLabel(d: string): string {
   return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)} ${WEEKDAY_EN[Math.log2(weekdayBit(d))]}`;
+}
+
+/**
+ * Today's service day and how far into it we are. Before the network's day start (04:00), today
+ * is still yesterday's service: its last trains run past midnight.
+ */
+function serviceNow(ctx: ToolContext): { date: string; sec: number } {
+  const { date, seconds } = madridClock(ctx.now);
+  return seconds < ctx.network.serviceDayStartSec
+    ? { date: shiftDate(date, -1), sec: seconds + 24 * 3600 }
+    : { date, sec: seconds };
+}
+
+/**
+ * The service day asked for ("YYYY-MM-DD", default today), checked against the loaded calendar:
+ * a day the timetable does not cover is an error, never an empty list. Before the day start,
+ * today's calendar date ("2026-12-08" at 00:30) means the service still running (the 7th), so
+ * "today" keeps its live data.
+ */
+function serviceDay(ctx: ToolContext, date: unknown): { date: string; isToday: boolean } {
+  const today = serviceNow(ctx);
+  let d = today.date;
+  if (date !== undefined && date !== null && date !== '') {
+    const m = typeof date === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.trim()) : null;
+    if (!m) throw new ToolInputError('date must be YYYY-MM-DD');
+    d = `${m[1]}${m[2]}${m[3]}`;
+    if (d === madridClock(ctx.now).date) d = today.date;
+  }
+  const { firstServiceDate: first, lastServiceDate: last } = ctx.timetable;
+  if (!first || !last || d < first || d > last)
+    throw new ToolInputError(
+      `timetable not loaded for ${dateLabel(d).slice(0, 10)}` +
+        (first && last
+          ? ` (it covers ${dateLabel(first).slice(0, 10)} to ${dateLabel(last).slice(0, 10)})`
+          : ''),
+    );
+  return { date: d, isToday: d === today.date };
+}
+
+/**
+ * "HH:MM" as seconds of the service day. Before the day start ("00:30") it means after midnight,
+ * as does "24:30".
+ */
+function serviceTime(ctx: ToolContext, time: unknown, field: string): number | null {
+  if (time === undefined || time === null || time === '') return null;
+  const m = typeof time === 'string' ? /^(\d{1,2})[:.h](\d{2})$/.exec(time.trim()) : null;
+  if (!m || Number(m[1]) > 27 || Number(m[2]) > 59)
+    throw new ToolInputError(`${field} must be HH:MM`);
+  const sec = Number(m[1]) * 3600 + Number(m[2]) * 60;
+  return sec < ctx.network.serviceDayStartSec ? sec + 24 * 3600 : sec;
 }
 
 /** "now", or a Madrid date ("2026-12-07") and time ("07:30") given by the model. */
@@ -130,10 +189,16 @@ function when(ctx: ToolContext, date: unknown, time: unknown): Date {
   return new Date(serviceTimeToEpoch(d, seconds));
 }
 
-/** Every line in the timetable. */
+const KNOWN_LINES = new WeakMap<Timetable, Set<string>>();
+
+/** Every line in the timetable (computed once per loaded timetable). */
 function knownLines(ctx: ToolContext): Set<string> {
-  const known = new Set<string>();
-  for (const s of ctx.timetable.schedules.values()) known.add(s.line);
+  let known = KNOWN_LINES.get(ctx.timetable);
+  if (!known) {
+    known = new Set<string>();
+    for (const s of ctx.timetable.schedules.values()) known.add(s.line);
+    KNOWN_LINES.set(ctx.timetable, known);
+  }
   return known;
 }
 
@@ -151,13 +216,25 @@ export function feedStatus(ctx: ToolContext): Record<string, unknown> {
   return { live_data: 'ok', age_sec: age };
 }
 
-function liveText(d: LiveDeparture): string {
+/**
+ * Short codes for the model, which says them in the user's language. Never long English phrases:
+ * the model copied "timetable" into Spanish answers.
+ */
+function liveText(d: LiveDeparture, nowMs?: number): string {
+  if (d.live.kind === 'live' && d.live.cancelled) return 'cancelled';
+  // Earlier today (first/last/all list the whole day): it has gone, whatever its delay was. Not
+  // with the feed down: without live data we cannot know a late train has left.
+  if (
+    nowMs !== undefined &&
+    d.live.kind !== 'feed_unavailable' &&
+    d.expectedDeparture < nowMs - 60_000
+  )
+    return 'already left';
   switch (d.live.kind) {
     case 'live':
-      if (d.live.cancelled) return 'cancelled';
       return d.live.delaySec >= 60 ? `+${Math.round(d.live.delaySec / 60)} min` : 'on time';
     case 'not_started':
-      return 'not started yet (timetable only)';
+      return 'not started';
     case 'no_data':
       return 'no live data from Renfe';
     case 'feed_unavailable':
@@ -165,8 +242,8 @@ function liveText(d: LiveDeparture): string {
   }
 }
 
-function departureJson(d: LiveDeparture, toName?: string) {
-  const delayed = d.live.kind === 'live' && d.live.delaySec >= 60;
+/** A timetable row: what is true on any day. */
+function scheduledJson(d: Departure, toName?: string) {
   return {
     line: d.trip.line,
     train: d.trip.trainNumber,
@@ -174,7 +251,15 @@ function departureJson(d: LiveDeparture, toName?: string) {
     departs: formatMadridTime(d.departsAt),
     ...(d.arrivesAt !== null ? { arrives: formatMadridTime(d.arrivesAt) } : {}),
     ...(toName ? { to: toName } : {}),
-    live: liveText(d),
+  };
+}
+
+/** A row with its live state. `nowMs`: say "already left" for trains that have gone. */
+function departureJson(d: LiveDeparture, toName?: string, nowMs?: number) {
+  const delayed = d.live.kind === 'live' && !d.live.cancelled && d.live.delaySec >= 60;
+  return {
+    ...scheduledJson(d, toName),
+    live: liveText(d, nowMs),
     ...(delayed ? { expected_departure: formatMadridTime(d.expectedDeparture) } : {}),
     ...(delayed && d.expectedArrival !== null
       ? { expected_arrival: formatMadridTime(d.expectedArrival) }
@@ -182,8 +267,9 @@ function departureJson(d: LiveDeparture, toName?: string) {
   };
 }
 
-function alertJson(a: Alert, nowSec: number) {
-  return { kind: classifyAlert(a, nowSec), lines: a.lines.slice(0, 6), text: a.text };
+function alertJson(a: Alert, nowSec: number, maxText = Infinity) {
+  const text = a.text.length > maxText ? `${a.text.slice(0, maxText - 1)}…` : a.text;
+  return { kind: classifyAlert(a, nowSec), lines: a.lines.slice(0, 6), text };
 }
 
 /** Alerts on the lines and stations between two stations (any line that links them). */
@@ -191,9 +277,17 @@ function alertJson(a: Alert, nowSec: number) {
  * The alerts on a section, or an explicit "unknown" when the feed is down: an empty list would read
  * as "no incidents" (architecture rule: never a silent fallback).
  */
-function alertsField(ctx: ToolContext, fromId: string, toId: string | null, nowSec: number) {
+function alertsField(
+  ctx: ToolContext,
+  fromId: string,
+  toId: string | null,
+  nowSec: number,
+  cap?: { alerts: number; text: number },
+) {
   if (!ctx.snapshot) return 'unknown: live data unavailable, incidents cannot be checked';
-  return sectionAlerts(ctx, fromId, toId).map((a) => alertJson(a, nowSec));
+  return sectionAlerts(ctx, fromId, toId)
+    .slice(0, cap?.alerts)
+    .map((a) => alertJson(a, nowSec, cap?.text));
 }
 
 function sectionAlerts(ctx: ToolContext, fromId: string, toId: string | null): Alert[] {
@@ -241,9 +335,6 @@ function connection(legs: LiveDeparture[]): { connection?: string } {
   return {};
 }
 
-const limitOf = (v: unknown, def: number, max: number) =>
-  typeof v === 'number' && Number.isFinite(v) ? Math.max(1, Math.min(max, Math.floor(v))) : def;
-
 // ── Tools ────────────────────────────────────────────────────────────────────────────────────
 
 const findStation: ToolDef = {
@@ -270,31 +361,51 @@ const findStation: ToolDef = {
   },
 };
 
-const nextTrainsTool: ToolDef = {
-  name: 'next_trains',
+const PICKS = ['next', 'first', 'last', 'all'] as const;
+type Pick = (typeof PICKS)[number];
+/** Rows listed per pick: fixed, so the model never chooses a window (F26). */
+const ROWS: Record<Pick, number> = { next: 4, first: 3, last: 3, all: 12 };
+
+/**
+ * Departures over a range of one service day. The result covers the whole range (default: now to
+ * the end of service; first/last with no range: the whole day), counts every train in it, lists a
+ * few rows chosen by `pick`, and summarises the range per line and direction. It always says what
+ * it covered and whether trains exist outside the rows shown, so the end of a list is never
+ * mistaken for the end of the day (F24, F26).
+ */
+const departuresTool: ToolDef = {
+  name: 'departures',
   description:
-    'Next departures from a station (optionally only those that stop later at a destination), with live delays and cancellations from Renfe, plus alerts on that section. Default: from now. Times are Europe/Madrid.',
+    'Departures from a station on one service day, from the timetable, with live delays, cancellations and alerts for today. One call answers next trains, first or last train, the latest of any line, trains between two times, how many and how often. The result says what it covers (day, times, lines) and whether there are more trains before or after the rows shown. Times are Europe/Madrid.',
   inputSchema: {
     type: 'object',
     properties: {
-      from: { type: 'string', description: 'Origin station name or id' },
+      from: { type: 'string', description: 'Origin station name or id, as the user wrote it' },
       to: {
         type: 'string',
         description:
-          'Destination station name or id, or a city ("Barcelona") for any of its stations (optional)',
+          'Only trains that stop later here (optional). A city ("Barcelona") means any of its stations',
       },
       line: {
         type: 'string',
         description: 'Only this line, e.g. "R2S"; "R2" covers R2, R2N and R2S (optional)',
       },
-      last: {
-        type: 'boolean',
+      date: { type: 'string', description: 'YYYY-MM-DD service day (optional, default today)' },
+      after: {
+        type: 'string',
         description:
-          'The LAST departures of that service day instead of the next ones: use it for "último tren", "l’últim tren", "last train" (optional)',
+          'HH:MM, start of the range (optional; default now today, start of service other days). After midnight: "00:30"',
       },
-      date: { type: 'string', description: 'YYYY-MM-DD, for another day (optional)' },
-      time: { type: 'string', description: 'HH:MM, departures from this time (optional)' },
-      limit: { type: 'integer', description: 'How many, default 4, max 8' },
+      before: {
+        type: 'string',
+        description: 'HH:MM, end of the range (optional; default end of service)',
+      },
+      pick: {
+        type: 'string',
+        enum: [...PICKS],
+        description:
+          'Which trains of the range to list. next (default): the soonest. first / last: the earliest / latest; with no after/before they cover the whole service day (first train, last train, latest of any line). all: every train in the range, earliest first (e.g. "between 22 and 23")',
+      },
     },
     required: ['from'],
   },
@@ -302,75 +413,221 @@ const nextTrainsTool: ToolDef = {
     const from = station(ctx, input.from, 'from');
     if ('error' in from) return from;
     let to: Station | null = null;
+    let toIds: Set<string> | null = null;
     const city = cityStations(ctx, input.to);
-    if (!city && input.to !== undefined && input.to !== null && input.to !== '') {
+    if (city) toIds = new Set(city.map((c) => c.id));
+    else if (typeof input.to === 'string' && input.to.trim()) {
       const r = station(ctx, input.to, 'to');
       if ('error' in r) return r;
       to = r.station;
+      toIds = new Set([to.id]);
     }
-    const at = when(ctx, input.date, input.time);
-    const isNow = input.date === undefined && input.time === undefined;
-    const known = knownLines(ctx);
-    const family =
-      typeof input.line === 'string' && input.line ? lineFamily(input.line, known) : undefined;
-    const served = family?.filter((l) => known.has(l));
-    const line = family && (served?.length ? served : family);
-    const last = input.last === true;
-    const limit = limitOf(input.limit, last ? 3 : 4, 8);
-    // The last trains of a day: everything left on that service day (its trips run past
-    // midnight, "24:30:00"), keeping the end of the list, not its start (F24).
-    const serviceDay = madridClock(at).date;
-    const dayEnd = serviceTimeToEpoch(serviceDay, 30 * 3600);
-    let scheduled = nextTrains(ctx.timetable, from.station.id, to?.id ?? null, at, {
-      limit: city || last ? 500 : limit,
-      // From now, also show trains that left a few minutes ago: they may be running late.
-      lookBackSec: isNow && !last ? 10 * 60 : 0,
-      ...(last ? { horizonSec: Math.max(0, (dayEnd - at.getTime()) / 1000) } : {}),
-      ...(line ? { line } : {}),
-    });
-    if (last) scheduled = scheduled.filter((d) => d.trip.serviceDate === serviceDay);
-    if (city) {
-      // To the city: trains that reach any of its stations; arrival at the first one.
-      const ids = new Set(city.map((c) => c.id));
-      scheduled = scheduled
-        .flatMap((d) => {
-          const i = d.trip.stops.indexOf(d.from);
-          const stop = d.trip.stops.slice(i + 1).find((st) => ids.has(st.stopId));
-          return stop
-            ? [{ ...d, to: stop, arrivesAt: serviceTimeToEpoch(d.trip.serviceDate, stop.arrival) }]
-            : [];
-        })
-        .slice(0, last ? undefined : limit);
+
+    // Never an empty list for a line that cannot be there: say why (F23).
+    let lines: string[] | undefined;
+    if (typeof input.line === 'string' && input.line.trim()) {
+      const known = knownLines(ctx);
+      const family = lineFamily(input.line, known).filter((l) => known.has(l));
+      if (!family.length)
+        return {
+          error: `unknown line "${input.line}"`,
+          lines: [...known].sort(compareLines),
+        };
+      lines = family.filter((l) => from.station.lines.includes(l));
+      if (!lines.length)
+        return {
+          error: `${family.join('/')} does not stop at ${from.station.name}`,
+          lines_here: from.station.lines,
+        };
     }
-    if (last) scheduled = scheduled.slice(-limit);
-    const departures = withLive(scheduled, ctx.snapshot, ctx.now, ctx.feedDownSince).filter(
-      (d) => !isNow || d.expectedDeparture >= ctx.now.getTime() - 60_000,
+
+    const pick: Pick =
+      input.pick === undefined || input.pick === null ? 'next' : (input.pick as Pick);
+    if (!PICKS.includes(pick)) throw new ToolInputError('pick must be next, first, last or all');
+    const today = serviceNow(ctx);
+    const { date, isToday } = serviceDay(ctx, input.date);
+    const after = serviceTime(ctx, input.after, 'after');
+    const before = serviceTime(ctx, input.before, 'before');
+    if (after !== null && before !== null && after > before)
+      throw new ToolInputError('after must be earlier than before');
+    // "Next trains now": also trains that left up to 10 min ago, while they may still be late.
+    const fromNow = isToday && after === null && (pick === 'next' || pick === 'all');
+    const afterSec = after ?? (fromNow ? today.sec - (pick === 'next' ? 10 * 60 : 0) : 0);
+    const beforeSec = before ?? 48 * 3600;
+    // A range that starts now and ends before now ("before 08:00" asked at 09:00): say so.
+    if (fromNow && before !== null && today.sec > beforeSec)
+      throw new ToolInputError(
+        `before is earlier than now (${formatMadridTime(ctx.now.getTime())}): pass after too, or a later before`,
+      );
+
+    const nowMs = ctx.now.getTime();
+    const scheduled = departuresOnDay(
+      ctx.timetable,
+      from.station.id,
+      toIds,
+      { serviceDate: date, afterSec: 0, beforeSec: 48 * 3600 },
+      lines,
     );
-    const nowSec = ctx.now.getTime() / 1000;
+    // Today: live state on every row, in scheduled order (a late last train is still the last).
+    const day: (Departure | LiveDeparture)[] = isToday
+      ? withLive(scheduled, ctx.snapshot, ctx.now, ctx.feedDownSince)
+      : scheduled;
+    const inWindow = day.filter(
+      (d) => d.from.departure >= afterSec && d.from.departure <= beforeSec,
+    );
+    const range =
+      fromNow && pick === 'next'
+        ? inWindow.filter((d) => (d as LiveDeparture).expectedDeparture >= nowMs - 60_000)
+        : inWindow;
+    const total = range.length;
+    const n = ROWS[pick];
+    const rows = pick === 'last' ? range.slice(-n) : range.slice(0, n);
+    const moreBefore =
+      day.some((d) => d.from.departure < afterSec) || range.length < inWindow.length;
+    const moreAfter = day.some((d) => d.from.departure > beforeSec);
+
+    const name = (d: Departure) =>
+      city && d.to ? ctx.timetable.stations.get(d.to.stopId)?.name : undefined;
+    const row = (d: Departure | LiveDeparture) =>
+      'live' in d ? departureJson(d, name(d), nowMs) : scheduledJson(d, name(d));
+    const hhmm = (sec: number) => formatMadridTime(serviceTimeToEpoch(date, sec));
+
+    // The day's last train in scope, and whether it is cancelled: never skipped silently.
+    let serviceEnds: Record<string, unknown> | undefined;
+    const lastOfDay = day[day.length - 1];
+    if (!moreAfter && lastOfDay) {
+      const cancelled = (d: Departure | LiveDeparture) =>
+        'live' in d && d.live.kind === 'live' && d.live.cancelled;
+      const running = [...day].reverse().find((d) => !cancelled(d));
+      serviceEnds = {
+        last: formatMadridTime(lastOfDay.departsAt),
+        ...(cancelled(lastOfDay)
+          ? {
+              last_cancelled: true,
+              last_running: running ? formatMadridTime(running.departsAt) : null,
+            }
+          : {}),
+      };
+    }
+    // Few or no trains left today: the first one of the next service day.
+    let nextService: Record<string, unknown> | undefined;
+    const nextDate = shiftDate(date, 1);
+    if (
+      pick === 'next' &&
+      rows.length < n &&
+      !moreAfter &&
+      (!ctx.timetable.lastServiceDate || nextDate <= ctx.timetable.lastServiceDate)
+    ) {
+      const [first] = departuresOnDay(
+        ctx.timetable,
+        from.station.id,
+        toIds,
+        { serviceDate: nextDate, afterSec: 0, beforeSec: 48 * 3600 },
+        lines,
+      );
+      if (first) nextService = { day: dateLabel(nextDate), ...scheduledJson(first, name(first)) };
+    }
+    // "¿El último de hoy?" asked after tonight's last train left (00:30): give the last one of
+    // the new day too, or "today" is ambiguous and the model says it cannot see it.
+    let nextDayLast: Record<string, unknown> | undefined;
+    const lastRow = range.at(-1);
+    if (
+      pick === 'last' &&
+      isToday &&
+      lastRow &&
+      lastRow.departsAt < nowMs &&
+      (!ctx.timetable.lastServiceDate || nextDate <= ctx.timetable.lastServiceDate)
+    ) {
+      const last = departuresOnDay(
+        ctx.timetable,
+        from.station.id,
+        toIds,
+        { serviceDate: nextDate, afterSec: 0, beforeSec: 48 * 3600 },
+        lines,
+      ).at(-1);
+      if (last) nextDayLast = { day: dateLabel(nextDate), ...scheduledJson(last, name(last)) };
+    }
+    const summary = summarizeDepartures(range);
+    // How often, for the whole range: to a destination (any line) or in one direction.
+    const every = toIds || summary.rows.length === 1 ? medianGapMin(range) : null;
+    const nowSec = nowMs / 1000;
+    const wholeDay = after === null && before === null && !fromNow;
     return {
       from: from.station.name,
       ...(to ? { to: to.name } : city ? { to: `any ${input.to} station` } : {}),
-      day: dayLabel(at),
-      ...(line && line.length > 1 ? { lines: line } : {}),
-      ...(last && departures.length
+      // After midnight the running service is yesterday's: say so, or the model tells the user
+      // that the data 'is from Saturday' as if it were stale.
+      day:
+        isToday && date !== madridClock(ctx.now).date
+          ? `${dateLabel(date)} (tonight's service, still running after midnight)`
+          : dateLabel(date),
+      covers: {
+        ...(wholeDay
+          ? { whole_day: true }
+          : {
+              after: after !== null ? hhmm(after) : fromNow ? hhmm(today.sec) : hhmm(0),
+              ...(before !== null ? { before: hhmm(before) } : {}),
+            }),
+        lines: lines ?? 'all',
+      },
+      total,
+      shown:
+        rows.length === total
+          ? `all ${total}`
+          : `${pick === 'all' ? 'first' : pick} ${rows.length} of ${total}`,
+      more_before: moreBefore,
+      more_after: moreAfter,
+      ...(serviceEnds ? { service_ends: serviceEnds } : {}),
+      ...(nextService ? { next_service: nextService } : {}),
+      ...(nextDayLast
         ? {
+            next_day_last: nextDayLast,
             note_last:
-              'These are the last departures of the service day: the final one is the last train.',
+              "Tonight's last train has already left; next_day_last is the last one of the new day.",
           }
         : {}),
-      feed: feedStatus(ctx),
-      trains: departures.map((d) =>
-        departureJson(d, city && d.to ? ctx.timetable.stations.get(d.to.stopId)?.name : undefined),
-      ),
-      ...(departures.length === 0
+      ...(isToday ? { feed: feedStatus(ctx) } : {}),
+      ...(every !== null ? { every_min: every } : {}),
+      trains: rows.map(row),
+      // The rest of the range, summarised: only when the rows do not show all of it.
+      ...(total > rows.length
         ? {
-            note: to
-              ? 'No direct train in the next 3 hours: try plan_journey (one change), and check the alerts (works may replace trains with buses, which are not in the timetable).'
-              : 'No departures in the next 3 hours.',
+            ...(summary.groupedBy === 'line' ? { by_line_grouping: 'line' } : {}),
+            by_line: summary.rows.map((s) => ({
+              line: s.line,
+              ...(s.towards ? { towards: s.towards } : {}),
+              trains: s.trains,
+              first: s.first,
+              last: s.last,
+              ...(s.everyMin !== undefined ? { every_min: s.everyMin } : {}),
+            })),
           }
         : {}),
-      alerts: alertsField(ctx, from.station.id, to?.id ?? null, nowSec),
+      // No direct train all day, not just in the range: then a change is the way.
+      ...(day.length === 0 && toIds ? { note: 'no direct train: try plan_journey' } : {}),
+      ...(isToday
+        ? {
+            alerts: alertsField(ctx, from.station.id, to?.id ?? null, nowSec, {
+              alerts: 3,
+              text: 240,
+            }),
+          }
+        : {}),
     };
+  },
+};
+
+/** Old tool names, still runnable so past traces can be replayed (not offered to the model). */
+const LEGACY: Record<
+  string,
+  (input: Record<string, unknown>) => [string, Record<string, unknown>]
+> = {
+  next_trains: ({ time, last, ...rest }) => {
+    delete rest.limit;
+    return [
+      'departures',
+      { ...rest, ...(time !== undefined ? { after: time } : {}), pick: last ? 'last' : 'next' },
+    ];
   },
 };
 
@@ -391,25 +648,52 @@ const planJourney: ToolDef = {
   run(input, ctx) {
     const from = station(ctx, input.from, 'from');
     if ('error' in from) return from;
-    if (cityStations(ctx, input.to))
-      return {
-        error: `"${input.to}" has many stations: ask which one, or use next_trains with to="${input.to}" for trains reaching any of them`,
-        candidates: [
-          'Barcelona-Sants',
-          'Barcelona-Passeig de Gràcia',
-          'Barcelona Plaça de Catalunya',
-          'Barcelona El Clot',
-        ],
-      };
-    const to = station(ctx, input.to, 'to');
-    if ('error' in to) return to;
+    // "To Barcelona": whichever of its stations comes first, never "which one?" (F2, F26).
+    const city = cityStations(ctx, input.to);
+    let to: Station | null = null;
+    if (!city) {
+      const r = station(ctx, input.to, 'to');
+      if ('error' in r) return r;
+      to = r.station;
+    }
     const at = when(ctx, input.date, input.time);
-    const journeys = planJourneys(ctx.timetable, from.station.id, to.station.id, at, { limit: 3 });
+    const journeys = planJourneys(
+      ctx.timetable,
+      from.station.id,
+      to ? to.id : new Set(city!.map((c) => c.id)),
+      at,
+      { limit: 3 },
+    );
     const name = (id: string) => ctx.timetable.stations.get(id)?.name ?? id;
     const nowSec = ctx.now.getTime() / 1000;
+    // Nothing in the next 3 hours (at night, or a line that stopped): the first journey of the
+    // next service day, so "no journey" never reads as "no train goes there" (F26).
+    let nextService: Record<string, unknown> | undefined;
+    if (journeys.length === 0) {
+      const clock = madridClock(at);
+      const sd =
+        clock.seconds < ctx.network.serviceDayStartSec ? shiftDate(clock.date, -1) : clock.date;
+      const nextDate = shiftDate(sd, 1);
+      if (!ctx.timetable.lastServiceDate || nextDate <= ctx.timetable.lastServiceDate) {
+        const [first] = planJourneys(
+          ctx.timetable,
+          from.station.id,
+          to ? to.id : new Set(city!.map((c) => c.id)),
+          new Date(serviceTimeToEpoch(nextDate, ctx.network.serviceDayStartSec)),
+          { limit: 1 },
+        );
+        if (first)
+          nextService = {
+            day: dateLabel(nextDate),
+            departs: formatMadridTime(first.departsAt),
+            arrives: formatMadridTime(first.arrivesAt),
+            ...(first.changeAt ? { change_at: name(first.changeAt) } : {}),
+          };
+      }
+    }
     return {
       from: from.station.name,
-      to: to.station.name,
+      to: to ? to.name : `any ${input.to} station`,
       day: dayLabel(at),
       feed: feedStatus(ctx),
       journeys: journeys.map((j) => {
@@ -424,9 +708,14 @@ const planJourney: ToolDef = {
         };
       }),
       ...(journeys.length === 0
-        ? { note: 'No journey with at most one change in the next 3 hours. Check the alerts.' }
+        ? {
+            note: nextService
+              ? 'No journey in the next 3 hours: service has ended for now. next_service is the first journey of the next service day.'
+              : 'No journey with at most one change in the next 3 hours. Check the alerts.',
+            ...(nextService ? { next_service: nextService } : {}),
+          }
         : {}),
-      alerts: alertsField(ctx, from.station.id, to.station.id, nowSec),
+      alerts: alertsField(ctx, from.station.id, to?.id ?? null, nowSec),
     };
   },
 };
@@ -557,7 +846,7 @@ function withSectionStatus(t: SavedTripInfo, ctx: ToolContext) {
 }
 
 export const AGENT_TOOLS: ToolDef[] = [
-  nextTrainsTool,
+  departuresTool,
   planJourney,
   lineStatus,
   findStation,
@@ -570,14 +859,78 @@ export function runTool(
   input: unknown,
   ctx: ToolContext,
 ): { result: unknown; isError: boolean } {
+  let args = (input ?? {}) as Record<string, unknown>;
+  const legacy = LEGACY[name];
+  if (legacy) [name, args] = legacy(args);
   const tool = AGENT_TOOLS.find((t) => t.name === name);
   if (!tool) return { result: { error: `unknown tool ${name}` }, isError: true };
   try {
-    const result = tool.run((input ?? {}) as Record<string, unknown>, ctx);
+    const result = tool.run(args, ctx);
     const isError = typeof result === 'object' && result !== null && 'error' in result;
     return { result, isError };
   } catch (error) {
     if (error instanceof ToolInputError) return { result: { error: error.message }, isError: true };
     throw error;
   }
+}
+
+/** Fields that describe the moment the tool ran: stale in the next question. */
+const LIVE_KEYS = new Set([
+  'live',
+  'expected_departure',
+  'expected_arrival',
+  'feed',
+  'alerts',
+  'connection',
+  'status_now',
+  'trains_running',
+  'late_5min_or_more',
+  'cancelled',
+  'worst_delays',
+  'last_cancelled',
+  'last_running',
+]);
+
+/**
+ * A tool result as kept in the chat history for the next question: the timetable facts (times,
+ * trains, what the result covered) without the live state, under `cap` characters. The model then
+ * trusts what it answered before instead of disowning it (F26), and calls again for live data.
+ */
+export function compactForHistory(result: unknown, storedAt: Date, cap = 1200): unknown {
+  if (typeof result !== 'object' || result === null || 'error' in result) return result;
+  const strip = (v: unknown): unknown =>
+    Array.isArray(v)
+      ? v.map(strip)
+      : v && typeof v === 'object'
+        ? Object.fromEntries(
+            Object.entries(v)
+              .filter(([k]) => !LIVE_KEYS.has(k))
+              .map(([k, x]) => [k, strip(x)]),
+          )
+        : v;
+  const out = strip(result) as Record<string, unknown>;
+  out.stored = `${formatMadridTime(storedAt.getTime())}, timetable facts, checked then; live delays and alerts not kept`;
+  // Over the cap: drop the summary first, then rows, keeping the end of a "last" list.
+  let dropped = 0;
+  const fromEnd = typeof out.shown !== 'string' || !out.shown.startsWith('last');
+  while (JSON.stringify(out).length > cap) {
+    const arrays = Object.entries(out).filter(
+      (e): e is [string, unknown[]] => Array.isArray(e[1]) && e[1].length > 0,
+    );
+    const target =
+      arrays.find(([k]) => k === 'by_line') ??
+      arrays.sort((a, b) => JSON.stringify(b[1]).length - JSON.stringify(a[1]).length)[0];
+    if (!target) break;
+    if (fromEnd || target[0] !== 'trains') target[1].pop();
+    else target[1].shift();
+    dropped++;
+  }
+  if (dropped) out.rows_dropped = dropped;
+  if (JSON.stringify(out).length <= cap) return out;
+  // Still too long (no lists to shorten): keep the short fields and what the result covered.
+  return Object.fromEntries(
+    Object.entries(out).filter(
+      ([k, v]) => typeof v !== 'object' || v === null || k === 'covers' || k === 'service_ends',
+    ),
+  );
 }

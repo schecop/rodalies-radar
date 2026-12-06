@@ -4,10 +4,12 @@
  * per tool call, and one row in agent_turns (the cost ledger behind the spend caps).
  *
  * Cost guards, in order: a per-user daily turn cap, a global daily USD cap, a max number of loop
- * iterations, a small max_tokens, and a short history (last few exchanges, text only).
+ * iterations, a small max_tokens, and a short history (last few exchanges; only the latest keeps
+ * its tool results, compacted).
  */
 import {
   AGENT_TOOLS,
+  compactForHistory,
   detectLanguage,
   formatMinutes,
   madridClock,
@@ -99,7 +101,11 @@ const tracer = trace.getTracer('rodalies-radar.agent');
 
 export class Agent {
   private readonly config: AgentConfig;
-  private readonly history = new Map<string, { at: number; messages: LLMMessage[] }>();
+  /** Per user: the last exchanges (question, tool calls and results, answer), oldest first. */
+  private readonly history = new Map<
+    string,
+    { at: number; exchanges: LLMMessage[][]; lang: Language | null }
+  >();
   private readonly now: () => Date;
   private readonly log: NonNullable<AgentDeps['log']>;
 
@@ -177,7 +183,16 @@ export class Agent {
     context?: string,
   ): Promise<AgentAnswer> {
     const now = this.now();
-    const head = (at: Date) => `${clockLine(at, text)}${context ? `\n[${context}]` : ''}`;
+    // A short follow-up ("mira en cualquier línea") names no language: keep the user's last one,
+    // or the model drifts to the English of the stored tool results (F26).
+    const before = this.history.get(user.pseudonym);
+    /** The language of this message's own words: the only one worth a retry (a carried one is a hint). */
+    const asked = detectLanguage(text);
+    const lang =
+      asked ??
+      (before && now.getTime() - before.at < this.config.historyTtlMs ? before.lang : null) ??
+      null;
+    const head = (at: Date) => `${clockLine(at, text, lang)}${context ? `\n[${context}]` : ''}`;
     const capped = await this.capped(user, now);
     if (capped) {
       const answer: AgentAnswer = {
@@ -205,9 +220,14 @@ export class Agent {
       myTrips: await this.myTrips(user, tt),
     };
 
-    const past = this.history.get(user.pseudonym);
-    const messages: LLMMessage[] =
-      past && now.getTime() - past.at < this.config.historyTtlMs ? [...past.messages] : [];
+    const stored = this.history.get(user.pseudonym);
+    const past =
+      stored && now.getTime() - stored.at < this.config.historyTtlMs ? stored.exchanges : [];
+    // The latest exchange keeps its compacted tool results, so the model can trust what it said
+    // (F26); older ones are text only, to keep the input small.
+    const messages: LLMMessage[] = past.flatMap((ex, i) =>
+      i === past.length - 1 ? ex : ex.filter((m) => m.content.every((b) => b.type === 'text')),
+    );
     messages.push({
       role: 'user',
       content: [{ type: 'text', text: `${head(now)}\n${text}` }],
@@ -220,6 +240,10 @@ export class Agent {
     const days: string[] = [];
     let reply: string | null = null;
     let outcome: AgentAnswer['outcome'] = 'max_iterations';
+    /** Index of an answer in the wrong language, while its rewrite is asked for. */
+    let retryAt: number | null = null;
+    /** That first answer's text: the fallback if the rewrite never comes back as an answer. */
+    let firstAnswer = '';
 
     for (let i = 0; i < this.config.maxIterations; i++) {
       const response = await tracer.startActiveSpan(`llm.${this.deps.llm.provider}`, async (s) => {
@@ -284,6 +308,33 @@ export class Agent {
       }
       const calls = response.content.filter((b) => b.type === 'tool_call');
       if (calls.length === 0 || response.stopReason === 'max_tokens') {
+        // F26: Haiku sometimes answers in English (the language of the tool results) even with
+        // "user language: Spanish" in the clock line. Checked in code, not trusted to the prompt:
+        // ask once for the same answer in the user's language, then drop that detour.
+        const wrote = text ? detectLanguage(text) : null;
+        if (
+          asked &&
+          wrote &&
+          wrongLanguage(asked, wrote) &&
+          retryAt === null &&
+          response.stopReason !== 'max_tokens' &&
+          i < this.config.maxIterations - 1
+        ) {
+          retryAt = messages.length - 1;
+          firstAnswer = text;
+          this.log('agent language retry', { pseudonym: user.pseudonym, wanted: asked, wrote });
+          messages.push({
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: `[Bot: that answer is not in ${LANGUAGE_NAMES[asked]}. Write the same answer in ${LANGUAGE_NAMES[asked]}, nothing else.]`,
+              },
+            ],
+          });
+          continue;
+        }
+        if (retryAt !== null) messages.splice(retryAt, 2);
         // max_tokens with a tool call means truncated input: never run it; answer with any text.
         outcome = text ? 'ok' : 'max_iterations';
         reply = text || null;
@@ -323,6 +374,13 @@ export class Agent {
       messages.push({ role: 'user', content: results });
     }
 
+    // The rewrite went off calling tools until the loop ran out: the first answer, in the wrong
+    // language, beats "no reliable answer". The detour is dropped, so the history ends with it.
+    if (outcome === 'max_iterations' && retryAt !== null && firstAnswer) {
+      messages.splice(retryAt + 1);
+      outcome = 'ok';
+      reply = firstAnswer;
+    }
     if (outcome !== 'ok') span.setAttribute('langfuse.observation.level', 'WARNING');
     const finalText = reply ?? TEXTS.maxIterations;
     const answer: AgentAnswer = {
@@ -337,17 +395,27 @@ export class Agent {
       traceId,
     };
 
-    // Context for the next question: text only (no tool payloads), last few exchanges.
+    // Context for the next question: this exchange with its tool calls and compacted results
+    // (timetable facts, no live data), then the answer as text. Calls and results stay in pairs:
+    // the loop answered every call before the final message, which is replaced by its text.
     if (outcome === 'ok') {
-      const kept = [
-        ...messages.slice(0, firstNew),
-        {
-          role: 'user' as const,
-          content: [{ type: 'text' as const, text: `${head(now)}\n${text}` }],
-        },
-        { role: 'assistant' as const, content: [{ type: 'text' as const, text: finalText }] },
-      ].slice(-2 * this.config.historyExchanges);
-      this.history.set(user.pseudonym, { at: now.getTime(), messages: kept });
+      const exchange: LLMMessage[] = [
+        messages[firstNew]!,
+        ...messages.slice(firstNew + 1, -1).map((m): LLMMessage => ({
+          role: m.role,
+          content: m.content.map((b) =>
+            b.type === 'tool_result'
+              ? { ...b, content: JSON.stringify(compactForHistory(JSON.parse(b.content), now)) }
+              : b,
+          ),
+        })),
+        { role: 'assistant', content: [{ type: 'text', text: finalText }] },
+      ];
+      this.history.set(user.pseudonym, {
+        at: now.getTime(),
+        exchanges: [...past, exchange].slice(-this.config.historyExchanges),
+        lang,
+      });
     }
 
     await this.record(user, answer);
@@ -450,17 +518,30 @@ function setTraceAttrs(span: Span, pseudonym: string) {
  * stays cacheable. English only: a Spanish prefix made the model answer English questions in
  * Spanish (F3).
  */
-export function clockLine(now: Date, text = ''): string {
+export function clockLine(
+  now: Date,
+  text = '',
+  lang: Language | null = detectLanguage(text),
+): string {
   const { date, seconds } = madridClock(now);
   const iso = `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}`;
   const weekday = WEEKDAYS[new Date(`${iso}T12:00:00Z`).getUTCDay()];
   // The language, when the words make it clear: short Catalan questions got Spanish answers.
-  const lang = detectLanguage(text);
   const hint = lang ? ` · user language: ${LANGUAGE_NAMES[lang]}` : '';
   return `[${iso} ${weekday} ${formatMinutes(Math.floor(seconds / 60))} Europe/Madrid${hint}]`;
 }
 
 const LANGUAGE_NAMES = { es: 'Spanish', ca: 'Catalan', en: 'English' } as const;
+type Language = keyof typeof LANGUAGE_NAMES;
+
+/**
+ * Whether an answer is clearly in the wrong language. Only English against Spanish or Catalan
+ * counts: the word lists cannot tell Catalan from Spanish reliably ("el", "que" are both), and a
+ * retry on a right Catalan answer costs a call for nothing.
+ */
+export function wrongLanguage(wanted: Language, wrote: Language): boolean {
+  return wanted === 'en' ? wrote !== 'en' : wrote === 'en';
+}
 
 /** The model writes plain text with **bold**; Telegram gets escaped HTML. */
 export function toTelegramHtml(text: string): string {

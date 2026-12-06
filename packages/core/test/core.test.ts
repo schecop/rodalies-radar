@@ -166,6 +166,7 @@ describe('networks', () => {
     nucleo: '30',
     cityWords: ['sevilla'],
     languages: ['es'],
+    serviceDayStartSec: 4 * 3600,
   };
 
   it('reads another núcleo from the same feeds with a different Network', () => {

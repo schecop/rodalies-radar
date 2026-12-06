@@ -5,13 +5,21 @@
  *
  * Run: pnpm eval            AGENT_MODEL=claude-sonnet-5-5 pnpm eval     EVAL_ONLY=vic-to-barcelona pnpm eval
  */
-import { deserializeSnapshot, type SerializedSnapshot } from '@rodalies-radar/core';
+import { deserializeSnapshot, runTool, type SerializedSnapshot } from '@rodalies-radar/core';
 import { eq } from 'drizzle-orm';
 import { Agent } from './agent/agent.ts';
 import { AnthropicLLM } from './agent/anthropic.ts';
 import { config, requireEnv } from './config.ts';
 import { connect, runMigrations, schema } from './db/index.ts';
-import { CASES, EVAL_INCIDENT_TEXT, guessLanguage, type EvalCase } from './evals/cases.ts';
+import {
+  CASES,
+  caseClock,
+  EVAL_INCIDENT_TEXT,
+  expectedPatterns,
+  expectInput,
+  guessLanguage,
+  type EvalCase,
+} from './evals/cases.ts';
 import { TimetableService } from './gtfs.ts';
 import { Repo } from './repo.ts';
 import { startTracing } from './tracing.ts';
@@ -57,11 +65,38 @@ function feedFor(c: EvalCase) {
   return { snapshot, fetchedAt, downSince: null };
 }
 
-function check(c: EvalCase, html: string, tools: string[], days: string[] = []): string[] {
+/**
+ * The patterns an `expectTimes` case requires: the same `departures` query the agent should make,
+ * on the same timetable, feed and clock.
+ */
+function expected(c: EvalCase, view: ReturnType<typeof feedFor>, at: Date): RegExp[] {
+  if (!c.expectTimes) return [];
+  const { result, isError } = runTool('departures', expectInput(c.expectTimes.input, at), {
+    timetable: timetables.timetable,
+    network: config.network,
+    snapshot: view.downSince ? null : view.snapshot,
+    feedDownSince: view.downSince?.getTime() ?? null,
+    now: at,
+    myTrips: [],
+  });
+  if (isError) throw new Error(`eval ${c.id}: expectTimes query failed: ${JSON.stringify(result)}`);
+  return expectedPatterns(result, c.expectTimes.take);
+}
+
+function check(
+  c: EvalCase,
+  html: string,
+  tools: string[],
+  days: string[] = [],
+  expect: RegExp[] = [],
+): string[] {
   const problems: string[] = [];
   const called = tools.map((t) => t.replace(/!$/, ''));
   for (const t of c.tools ?? []) if (!called.includes(t)) problems.push(`did not call ${t}`);
   if (c.mustUseTool && called.length === 0) problems.push('answered without a tool');
+  if (c.maxToolCalls !== undefined && called.length > c.maxToolCalls)
+    problems.push(`${called.length} tool calls > ${c.maxToolCalls}`);
+  for (const r of expect) if (!r.test(html)) problems.push(`missing expected ${r}`);
   if (c.toolDay && (!days.length || days.some((d) => !d.endsWith(c.toolDay!)))) {
     problems.push(`asked for ${days.join(', ') || 'no day'}, not ${c.toolDay}`);
   }
@@ -87,6 +122,7 @@ for (const c of cases) {
     });
   }
   const view = feedFor(c);
+  const at = c.at ? caseClock(c.at, new Date()) : new Date();
   const agent = new Agent({
     llm,
     repo,
@@ -94,11 +130,19 @@ for (const c of cases) {
     timetable: () => timetables.timetable,
     feed: () => view,
     config: { model, userDailyTurns: 1000 },
+    ...(c.at ? { now: () => at } : {}),
   });
   for (const q of c.before ?? []) await agent.ask({ user, text: q });
   const a = await agent.ask({ user, text: c.question });
-  const problems =
-    a.outcome === 'ok' ? check(c, a.html, a.tools, a.days) : [`outcome ${a.outcome}`];
+  let problems: string[];
+  try {
+    problems =
+      a.outcome === 'ok'
+        ? check(c, a.html, a.tools, a.days, expected(c, view, at))
+        : [`outcome ${a.outcome}`];
+  } catch (error) {
+    problems = [String(error)]; // a broken expectation fails the case, not the run
+  }
   results.push({ id: c.id, ok: problems.length === 0, ms: a.latencyMs, usd: a.costUsd });
   // Evals share the app's database: a test trip left behind would be watched live.
   for (const t of await repo.listTrips(user.id)) await repo.deleteTrip(user.id, t.id);

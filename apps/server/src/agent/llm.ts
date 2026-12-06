@@ -95,6 +95,35 @@ export const ZERO_USAGE: LLMUsage = {
   cacheWriteTokens: 0,
 };
 
+/**
+ * What every provider requires of tool blocks (Anthropic rejects anything else): each tool call
+ * is answered by a result with its id in the very next message, a user message, and every result
+ * answers a call in the message just before it. Returns the problem, or null.
+ */
+export function toolPairingProblem(messages: LLMMessage[]): string | null {
+  for (const [i, m] of messages.entries()) {
+    const calls = m.content.filter((b) => b.type === 'tool_call').map((b) => b.id);
+    const next = messages[i + 1];
+    if (calls.length && m.role !== 'assistant') return `message ${i}: tool call from the user`;
+    if (calls.length && !next) return `message ${i}: tool call with no result after it`;
+    const answered = new Set(
+      (next?.content ?? []).filter((b) => b.type === 'tool_result').map((b) => b.id),
+    );
+    for (const id of calls) {
+      if (next?.role !== 'user' || !answered.has(id)) return `message ${i}: call ${id} unanswered`;
+    }
+    const prev = messages[i - 1];
+    const asked = new Set(
+      (prev?.content ?? []).filter((b) => b.type === 'tool_call').map((b) => b.id),
+    );
+    for (const b of m.content) {
+      if (b.type === 'tool_result' && (m.role !== 'user' || !asked.has(b.id)))
+        return `message ${i}: result ${b.id} answers no call`;
+    }
+  }
+  return null;
+}
+
 /** A scripted client for tests: returns the queued responses in order and records requests. */
 export class FakeLLM implements LLMClient {
   readonly provider = 'fake';
@@ -104,6 +133,9 @@ export class FakeLLM implements LLMClient {
   ) {}
 
   async complete(request: LLMRequest): Promise<LLMResponse> {
+    // Fail the test the way a real provider would fail the request.
+    const problem = toolPairingProblem(request.messages);
+    if (problem) throw new Error(`FakeLLM: invalid tool blocks: ${problem}`);
     this.requests.push(structuredClone(request));
     const next = this.script.shift();
     if (!next) throw new Error('FakeLLM: no scripted response left');

@@ -22,14 +22,20 @@ export interface JourneyOptions {
   horizonSec?: number;
 }
 
+/**
+ * `toId`: one station, or a set meaning whichever of them comes first ("to Barcelona": any of its
+ * stations), searched in one pass.
+ */
 export function planJourneys(
   timetable: Timetable,
   fromId: string,
-  toId: string,
+  toId: string | ReadonlySet<string>,
   now: Date,
   { limit = 3, minChangeSec = 4 * 60, horizonSec = 3 * 3600 }: JourneyOptions = {},
 ): Journey[] {
   const journeys: Journey[] = [];
+  const isTo =
+    typeof toId === 'string' ? (id: string) => id === toId : (id: string) => toId.has(id);
 
   for (const d of nextTrains(timetable, fromId, toId, now, { limit: 50, horizonSec })) {
     journeys.push({ legs: [d], departsAt: d.departsAt, arrivesAt: d.arrivesAt!, changeAt: null });
@@ -42,7 +48,7 @@ export function planJourneys(
     const trip = first.trip;
     const startIndex = trip.stops.indexOf(first.from);
     for (const stop of trip.stops.slice(startIndex + 1)) {
-      if (stop.stopId === toId) break; // direct, already counted
+      if (isTo(stop.stopId)) break; // direct, already counted
       const arriveX = serviceTimeToEpoch(trip.serviceDate, stop.arrival);
       const [second] = nextTrains(
         timetable,
@@ -67,7 +73,11 @@ export function planJourneys(
   }
   journeys.push(...bestPerTrip.values());
 
-  // Keep only journeys nobody beats: a later departure must arrive earlier to be worth listing.
+  return keepUseful(journeys, limit);
+}
+
+/** Only journeys nobody beats: a later departure must arrive earlier to be worth listing. */
+function keepUseful(journeys: Journey[], limit: number): Journey[] {
   journeys.sort((a, b) => a.arrivesAt - b.arrivesAt || b.departsAt - a.departsAt);
   const useful: Journey[] = [];
   for (const j of journeys) {

@@ -15,6 +15,12 @@ export interface Network {
   cityWords: string[];
   /** Languages commuters write in, first is the default. */
   languages: string[];
+  /**
+   * When a service day starts, seconds after midnight. Before it, "today" is still the previous
+   * service day (its trains run past midnight, "24:30:00"), and a time like "00:30" means after
+   * that day's midnight. Rodalies runs about 05:00 to 00:40.
+   */
+  serviceDayStartSec: number;
 }
 
 export const RODALIES: Network = {
@@ -23,6 +29,7 @@ export const RODALIES: Network = {
   nucleo: '51',
   cityWords: ['barcelona'],
   languages: ['es', 'ca'],
+  serviceDayStartSec: 4 * 3600,
 };
 
 export const NETWORKS: Record<string, Network> = { [RODALIES.id]: RODALIES };

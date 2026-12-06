@@ -93,15 +93,25 @@ export function lineFamily(line: string, known: Iterable<string>): string[] {
   return [...out].sort((a, b) => (a === wanted ? -1 : b === wanted ? 1 : a.localeCompare(b)));
 }
 
+/**
+ * `toId`: only trains that stop later there; a set means any of those stations (the first one
+ * reached), e.g. every station of a city.
+ */
 export function nextTrains(
   timetable: Timetable,
   fromId: string,
-  toId: string | null,
+  toId: string | ReadonlySet<string> | null,
   now: Date,
   { limit = 3, lookBackSec = 0, horizonSec = 3 * 3600, line }: NextTrainsOptions = {},
 ): Departure[] {
   const nowMs = now.getTime();
   const lines = line === undefined ? null : new Set(Array.isArray(line) ? line : [line]);
+  const isTo =
+    toId === null
+      ? null
+      : typeof toId === 'string'
+        ? (id: string) => id === toId
+        : (id: string) => toId.has(id);
   // Service days that can have departures in the window. The day before counts too: its trips
   // run past midnight ("24:05:00").
   const dates: string[] = [];
@@ -119,8 +129,8 @@ export function nextTrains(
     if (index === schedule.stops.length - 1) continue; // terminates here
     const from = schedule.stops[index]!;
     let to: StopTime | null = null;
-    if (toId) {
-      to = schedule.stops.slice(index + 1).find((s) => s.stopId === toId) ?? null;
+    if (isTo) {
+      to = schedule.stops.slice(index + 1).find((s) => isTo(s.stopId)) ?? null;
       if (!to) continue;
     }
     for (const date of dates) {
@@ -137,6 +147,137 @@ export function nextTrains(
     }
   }
   return out.sort((a, b) => a.departsAt - b.departsAt).slice(0, limit);
+}
+
+/** A range of one service day, in GTFS seconds of that day (past 24:00 for after midnight). */
+export interface DayRange {
+  serviceDate: string;
+  afterSec: number;
+  beforeSec: number;
+}
+
+/**
+ * Every departure from a station on one service day within a range, in scheduled order: the
+ * aggregate questions ("the last train", "between 22 and 23", "how many on Monday") need the whole
+ * range, not a window of the next few. `toIds`: only trains that stop later at one of these
+ * stations, with the arrival at the first one reached (a city: any of its stations).
+ */
+export function departuresOnDay(
+  timetable: Timetable,
+  fromId: string,
+  toIds: ReadonlySet<string> | null,
+  { serviceDate, afterSec, beforeSec }: DayRange,
+  lines?: readonly string[],
+): Departure[] {
+  const wanted = lines ? new Set(lines) : null;
+  const out: Departure[] = [];
+  for (const { schedule, index } of timetable.callsByStation.get(fromId) ?? []) {
+    if (wanted && !wanted.has(schedule.line)) continue;
+    if (index === schedule.stops.length - 1) continue; // terminates here
+    if (!schedule.dates.has(serviceDate)) continue;
+    const from = schedule.stops[index]!;
+    if (from.departure < afterSec || from.departure > beforeSec) continue;
+    let to: StopTime | null = null;
+    if (toIds) {
+      to = schedule.stops.slice(index + 1).find((s) => toIds.has(s.stopId)) ?? null;
+      if (!to) continue;
+    }
+    const trip = tripOn(schedule, serviceDate);
+    if (!trip) continue;
+    out.push({
+      trip,
+      from,
+      to,
+      departsAt: serviceTimeToEpoch(serviceDate, from.departure),
+      arrivesAt: to ? serviceTimeToEpoch(serviceDate, to.arrival) : null,
+    });
+  }
+  return out.sort((a, b) => a.departsAt - b.departsAt || a.trip.line.localeCompare(b.trip.line));
+}
+
+export interface LineSummary {
+  line: string;
+  /**
+   * Where that direction's trains end, most frequent first ("Vilanova i la Geltrú / Sant Vicenç
+   * de Calders"); absent when the summary is per line (`groupedBy: 'line'`).
+   */
+  towards?: string;
+  trains: number;
+  first: string;
+  last: string;
+  /**
+   * Median minutes between trains of one direction, with at least 4 of them (fewer say little
+   * about frequency). Absent per line.
+   */
+  everyMin?: number;
+}
+
+/** The stop a departure calls at next: its direction, whatever its terminus. */
+function nextStopId(d: Departure): string {
+  return d.trip.stops[d.trip.stops.indexOf(d.from) + 1]?.stopId ?? '';
+}
+
+/**
+ * Median minutes between consecutive departures, with at least 4 of them; null with fewer, which
+ * say little about frequency.
+ */
+export function medianGapMin(departures: readonly Departure[]): number | null {
+  if (departures.length < 4) return null;
+  const gaps = departures
+    .slice(1)
+    .map((d, i) => Math.round((d.departsAt - departures[i]!.departsAt) / 60_000))
+    .sort((a, b) => a - b);
+  return gaps[Math.floor(gaps.length / 2)]!;
+}
+
+/**
+ * Departures summarised per line and direction (count, first, last, usual gap), so one result
+ * answers "how many", "how often" and "the last one each way" for the whole range. A direction is
+ * the line plus the next stop, not the terminus: R2S trains to Vilanova and to Sant Vicenç run the
+ * same way, and their gap together is the frequency a rider sees. Over `maxGroups` directions it
+ * falls back to one row per line.
+ */
+export function summarizeDepartures(
+  departures: readonly Departure[],
+  maxGroups = 8,
+): { groupedBy: 'direction' | 'line'; rows: LineSummary[] } {
+  const group = (key: (d: Departure) => string) => {
+    const groups = new Map<string, Departure[]>();
+    for (const d of departures) {
+      const k = key(d);
+      let list = groups.get(k);
+      if (!list) groups.set(k, (list = []));
+      list.push(d);
+    }
+    return [...groups.values()];
+  };
+  const byDirection = group((d) => `${d.trip.line}|${nextStopId(d)}`);
+  const groupedBy = byDirection.length > maxGroups ? 'line' : 'direction';
+  const groups = groupedBy === 'line' ? group((d) => d.trip.line) : byDirection;
+  const rows = groups.map((list): LineSummary => {
+    const every = groupedBy === 'direction' ? medianGapMin(list) : null;
+    return {
+      line: list[0]!.trip.line,
+      ...(groupedBy === 'direction' ? { towards: headsigns(list) } : {}),
+      trains: list.length,
+      first: formatMadridTime(list[0]!.departsAt),
+      last: formatMadridTime(list[list.length - 1]!.departsAt),
+      // Per line, both directions interleave: a gap between them is not a frequency.
+      ...(every !== null ? { everyMin: every } : {}),
+    };
+  });
+  return { groupedBy, rows: rows.sort((a, b) => b.trains - a.trains) };
+}
+
+/** "A / B": the termini of a direction, most frequent first, at most three. */
+function headsigns(list: readonly Departure[]): string {
+  const count = new Map<string, number>();
+  for (const d of list) count.set(d.trip.headsign, (count.get(d.trip.headsign) ?? 0) + 1);
+  return [...count.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([h]) => h)
+    .join(' / ');
 }
 
 export type LiveState =
