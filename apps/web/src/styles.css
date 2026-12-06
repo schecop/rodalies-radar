@@ -97,6 +97,22 @@ h2 {
   border-radius: 10px;
   padding: 14px 16px;
 }
+.feedback-inbox {
+  margin-bottom: 16px;
+}
+.feedback-inbox article {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--grid);
+}
+.feedback-inbox article p {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.feedback-inbox .filters {
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
 .tile .label {
   font-size: 12px;
   color: var(--text-secondary);

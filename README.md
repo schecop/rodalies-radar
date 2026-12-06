@@ -21,7 +21,8 @@ Rodalies commuters hear about incidents late, through notices written for the wh
 | **Timetable changes in advance** | Renfe republishes the timetable every night. If your usual train moves or stops serving your section on one of your days, you hear it days ahead. |
 | **Ask in your words** | Spanish, Catalan or English: next trains, journeys with one change (with a live check that the connection still works), line status. Every fact comes from a tool over Renfe data; the model never invents a train. |
 | **Honest when blind** | If Renfe's feed is down or stale the bot says "no disponible desde HH:MM", never "no incidents". |
-| **Privacy** | Stores a Telegram id and your trips. Traces use a random pseudonym. `/borrar` deletes everything. |
+| **Feedback** | Use `/feedback` to report a problem, suggest an improvement or share what helped. Review the message and tap «Enviar comentario». |
+| **Privacy** | Stores a Telegram id, saved trips and feedback. Traces use a random pseudonym. `/borrar` deletes the account, trips and feedback from the bot database. |
 
 ## How it works
 
@@ -69,6 +70,8 @@ pnpm web                      # dashboard on :5173
 pnpm ask "próximos trenes de Gavà a Sants"   # one real agent turn from the terminal (paid, ~$0.0003)
 pnpm eval                     # eval cases against the real model (paid, ~$0.002)
 ```
+
+Set a random `FEEDBACK_ADMIN_TOKEN` in the server's `.env`, start the server, and enter the token under **Feedback de Telegram** in the dashboard. The inbox shows confirmed comments newest first. Collecting comments works independently of the token. Use the local dashboard or HTTPS when accessing the inbox remotely.
 
 ## Layout
 

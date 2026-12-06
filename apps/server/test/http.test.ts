@@ -1,9 +1,49 @@
 import { describe, expect, it } from 'vitest';
 import { createHttp } from '../src/http.ts';
 import { Repo } from '../src/repo.ts';
+import { schema } from '../src/db/index.ts';
 import { testDb } from './helpers.ts';
 
 describe('http', () => {
+  it('keeps feedback private and pages confirmed comments newest first', async () => {
+    const repo = new Repo(await testDb());
+    const { user } = await repo.touchUser(42);
+    await repo.setFeedbackDraft(user.id, { messageId: 99, text: 'BORRADOR' });
+    await repo.db.insert(schema.feedback).values(
+      Array.from({ length: 26 }, (_, index) => ({
+        userId: user.id,
+        messageId: index + 1,
+        text: `Comentario ${index + 1}`,
+        createdAt: new Date(Date.UTC(2026, 11, 6, 12, index)),
+      })),
+    );
+    const deps = { repo, health: () => ({ ok: true }) };
+    const disabled = await createHttp(deps);
+    expect((await disabled.inject('/api/feedback')).statusCode).toBe(503);
+
+    const app = await createHttp({ ...deps, feedbackToken: 'test-token' });
+    expect((await app.inject('/api/feedback')).statusCode).toBe(401);
+    expect(
+      (await app.inject({ url: '/api/feedback', headers: { authorization: 'Bearer wrong' } }))
+        .statusCode,
+    ).toBe(401);
+    const headers = { authorization: 'Bearer test-token' };
+    const first = await app.inject({ url: '/api/feedback', headers });
+    expect(first.headers['cache-control']).toBe('no-store');
+    expect(first.json().items).toHaveLength(25);
+    expect(first.json().items[0]).toEqual({
+      text: 'Comentario 26',
+      at: '2026-12-06T12:25:00.000Z',
+    });
+    expect(first.json().hasMore).toBe(true);
+    expect((await app.inject({ url: '/api/feedback?page=2', headers })).json()).toEqual({
+      items: [{ text: 'Comentario 1', at: '2026-12-06T12:00:00.000Z' }],
+      hasMore: false,
+    });
+    expect((await app.inject({ url: '/api/feedback?page=-1', headers })).statusCode).toBe(400);
+    expect((await app.inject('/api/stats')).body).not.toContain('Comentario');
+  });
+
   it('serves /health (503 when the feed is down) and aggregate stats', async () => {
     const repo = new Repo(await testDb());
     const { user } = await repo.touchUser(42);

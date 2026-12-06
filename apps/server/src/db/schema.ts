@@ -37,9 +37,26 @@ export const users = pgTable('users', {
   policy: jsonb('policy'),
   /** Where the user is in a multi-step dialog (trip setup), or null. */
   dialog: jsonb('dialog'),
+  feedbackDraft: jsonb('feedback_draft').$type<{ messageId: number; text: string }>(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const feedback = pgTable(
+  'feedback',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    messageId: integer('message_id').notNull(),
+    text: text('text').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.messageId] }),
+    index('feedback_at_idx').on(t.createdAt),
+  ],
+);
 
 export const trips = pgTable(
   'trips',

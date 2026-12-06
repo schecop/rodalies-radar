@@ -1285,6 +1285,32 @@ export function createBot(deps: BotDeps): Bot {
     await ctx.reply(t.HELP, html);
   });
 
+  const feedbackReply = { reply_markup: { force_reply: true as const } };
+  async function previewFeedback(ctx: Context, text: string) {
+    if (!text || text.length > 2000) {
+      await ctx.reply(t.feedbackPrompt, feedbackReply);
+      return;
+    }
+    const { user } = await userOf(ctx);
+    const messageId = ctx.message!.message_id;
+    try {
+      await deps.repo.setFeedbackDraft(user.id, { messageId, text });
+    } catch {
+      log('feedback draft failed');
+      await ctx.reply(t.feedbackDraftFailed);
+      return;
+    }
+    const keyboard = new InlineKeyboard()
+      .text('Enviar comentario', `fb:send:${messageId}`)
+      .text('Cancelar', `fb:cancel:${messageId}`);
+    await ctx.reply(`${t.feedbackPreview}\n\n${text}`, {
+      link_preview_options: { is_disabled: true },
+      reply_markup: keyboard,
+    });
+  }
+
+  bot.command('feedback', (ctx) => previewFeedback(ctx, ctx.match.trim()));
+
   bot.command(['viaje', 'nuevo'], async (ctx) => {
     const { user } = await userOf(ctx);
     const text = typeof ctx.match === 'string' ? ctx.match : '';
@@ -1320,6 +1346,21 @@ export function createBot(deps: BotDeps): Bot {
     await userOf(ctx);
     const kb = new InlineKeyboard().text('Sí, borrar todo', 'borrar:yes').text('No', 'borrar:no');
     await ctx.reply(t.confirmDelete, { ...html, reply_markup: kb });
+  });
+
+  bot.callbackQuery(/^fb:(send|cancel):(\d+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery().catch(() => {});
+    const send = ctx.match[1] === 'send';
+    let resolved: boolean;
+    try {
+      resolved = await deps.repo.resolveFeedbackDraft(ctx.from.id, Number(ctx.match[2]), send);
+    } catch {
+      log('feedback confirmation failed');
+      await ctx.reply(t.feedbackRetry);
+      return;
+    }
+    await ctx.editMessageReplyMarkup().catch(() => {});
+    await ctx.reply(resolved ? (send ? t.feedbackThanks : t.feedbackCancelled) : t.feedbackStale);
   });
 
   bot.on('callback_query:data', async (ctx) => {
@@ -1478,6 +1519,12 @@ export function createBot(deps: BotDeps): Bot {
       }
       return saveTrip(ctx, user, daysDialog, weekdays);
     }
+  });
+
+  bot.on('message', async (ctx, next) => {
+    const original = ctx.message.reply_to_message;
+    if (original?.from?.id !== ctx.me.id || original.text !== t.feedbackPrompt) return next();
+    await previewFeedback(ctx, ctx.message.text?.trim() ?? '');
   });
 
   bot.on('message:text', async (ctx) => {
@@ -1841,6 +1888,7 @@ const WATCH_INTENT =
 export const BOT_COMMANDS = [
   { command: 'viaje', description: 'Guardar tu tren o seguir una línea' },
   { command: 'mis_viajes', description: 'Ver o quitar tus trayectos' },
+  { command: 'feedback', description: 'Enviar una sugerencia o avisar de un fallo' },
   { command: 'ayuda', description: 'Qué puedo hacer' },
   { command: 'borrar', description: 'Borrar todos tus datos' },
 ];

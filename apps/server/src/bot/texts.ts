@@ -22,17 +22,29 @@ También puedes preguntarme cosas como «¿cómo voy a Sants ahora?» o «¿qué
 ${UNOFFICIAL}`;
 
 export const PRIVACY =
-  '🔒 Guardo lo mínimo: tu id de Telegram (para escribirte) y los trayectos que me des. Nada de nombres ni ubicación. Las preguntas libres las responde un modelo de IA (Anthropic) y se registran sin tu nombre para mejorar el bot. /borrar lo elimina todo cuando quieras.';
+  '🔒 Guardo tu id de Telegram para escribirte, los trayectos que configures y el feedback que envíes. Las preguntas libres las responde un modelo de IA (Anthropic) y se registran sin tu nombre para mejorar el bot. /borrar elimina tus datos guardados en el bot.';
 
 export const HELP = `<b>Qué puedo hacer</b>
 /viaje — guardar un trayecto habitual: tu tren de siempre, o tu tramo de la línea si vas a distintas horas
 /mis_viajes — ver, cambiar o quitar tus trayectos
+/feedback — mandar una sugerencia, contar un fallo o decir qué te ha ayudado
 /borrar — borrar todos tus datos
 /ayuda — esto
 
 O escríbeme sin comando: «próximos trenes de Castelldefels a Sants», «¿cómo voy al aeropuerto?», «¿hay incidencias en la R4?».
 
 ${UNOFFICIAL}`;
+
+export const feedbackPrompt =
+  'Responde a este mensaje con una sugerencia, un fallo o algo que te haya ayudado (hasta 2.000 caracteres). El equipo de Rodalies Radar podrá leer lo que envíes. Evita incluir datos personales.';
+export const feedbackPreview = '¿Enviar este comentario al equipo de Rodalies Radar?';
+export const feedbackThanks = 'Gracias, tu comentario ha llegado al equipo de Rodalies Radar.';
+export const feedbackCancelled = 'Comentario cancelado.';
+export const feedbackStale = 'Este comentario ya se ha resuelto. Usa /feedback para escribir otro.';
+export const feedbackDraftFailed =
+  'No he podido preparar tu comentario. Inténtalo otra vez con /feedback.';
+export const feedbackRetry =
+  'No he podido guardar el cambio. Vuelve a tocar el botón para reintentarlo.';
 
 export const ASK_FROM = `🚉 ¿Desde qué estación sales? (por ejemplo: «Castelldefels»)
 
@@ -226,7 +238,7 @@ ${lines.join('\n')}
 Toca un botón para cambiar los días (📅), la hora o las horas (🕐), o quitarlo (🗑️).`;
 export const tripDeleted = '🗑️ Trayecto quitado.';
 export const confirmDelete =
-  '⚠️ Esto borra tu cuenta, tus trayectos y el historial de avisos. No se puede deshacer. ¿Seguro?';
+  '⚠️ Esto borra tu cuenta, tus trayectos, tus comentarios y el historial de avisos. No se puede deshacer. ¿Seguro?';
 export const deleted =
   '🗑️ Hecho: he borrado todos tus datos. Si vuelves a escribirme, empezaré de cero.';
 export const deleteCancelled = 'Vale, no he borrado nada.';

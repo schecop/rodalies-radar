@@ -4,6 +4,7 @@
  */
 import { useEffect, useState } from 'react';
 import { BarList, ColumnChart } from './charts.tsx';
+import { FeedbackInbox } from './FeedbackInbox.tsx';
 
 type N = number | null;
 interface Stats {
@@ -158,6 +159,8 @@ export function App() {
           </span>
         </div>
       )}
+
+      <FeedbackInbox />
 
       {stats && a && w && (
         <>

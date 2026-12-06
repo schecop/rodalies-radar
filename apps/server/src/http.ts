@@ -1,18 +1,22 @@
 /**
  * HTTP API: /health (feed freshness, timetable date) and /api/stats for the dashboard. All
- * figures are aggregates over pseudonymous rows: no Telegram ids, no message text.
+ * stats are aggregates. The operator's feedback inbox has its own authenticated endpoint.
  */
+import { createHash, timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { sql } from 'drizzle-orm';
 import type { Repo } from './repo.ts';
 
 export interface HttpDeps {
   repo: Repo;
+  feedbackToken?: string;
   health: () => { ok: boolean } & Record<string, unknown>;
 }
 
 export async function createHttp(deps: HttpDeps): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
+  const hash = (value: string) => createHash('sha256').update(value).digest();
+  const feedbackAuth = deps.feedbackToken ? hash(`Bearer ${deps.feedbackToken}`) : null;
 
   app.get('/health', async (_req, reply) => {
     const h = deps.health();
@@ -22,6 +26,21 @@ export async function createHttp(deps: HttpDeps): Promise<FastifyInstance> {
   app.get<{ Querystring: { days?: string; tests?: string } }>('/api/stats', async (req) => {
     const days = Math.min(90, Math.max(1, Number(req.query.days ?? 7) || 7));
     return stats(deps.repo, days, req.query.tests === '1');
+  });
+
+  app.get<{ Querystring: { page?: string } }>('/api/feedback', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!feedbackAuth) return reply.code(503).send({ error: 'Feedback inbox is disabled' });
+    if (!timingSafeEqual(feedbackAuth, hash(req.headers.authorization ?? ''))) {
+      return reply.header('WWW-Authenticate', 'Bearer').code(401).send({ error: 'Unauthorized' });
+    }
+    const page = Number(req.query.page ?? 1);
+    if (!Number.isSafeInteger(page) || page < 1 || page > 1_000_000) {
+      return reply.code(400).send({ error: 'Invalid page' });
+    }
+    const pageSize = 25;
+    const items = await deps.repo.listFeedback((page - 1) * pageSize, pageSize + 1);
+    return { items: items.slice(0, pageSize), hasMore: items.length > pageSize };
   });
 
   return app;

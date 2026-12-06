@@ -3,7 +3,7 @@
  * random pseudonym for traces. `deleteUser` removes everything (cascades to trips, watches and
  * notifications).
  */
-import { and, eq, gte, isNotNull, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, isNotNull, lt, sql } from 'drizzle-orm';
 import { schema, type Db } from './db/index.ts';
 
 export type User = typeof schema.users.$inferSelect;
@@ -141,6 +141,48 @@ export class Repo {
 
   async deleteUser(userId: string): Promise<void> {
     await this.db.delete(schema.users).where(eq(schema.users.id, userId));
+  }
+
+  async setFeedbackDraft(userId: string, draft: NonNullable<User['feedbackDraft']>): Promise<void> {
+    await this.db
+      .update(schema.users)
+      .set({ feedbackDraft: draft })
+      .where(eq(schema.users.id, userId));
+  }
+
+  async resolveFeedbackDraft(
+    telegramId: number,
+    messageId: number,
+    send: boolean,
+  ): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      const { users, feedback } = schema;
+      // Lock the draft until it is consumed, so simultaneous taps can only resolve it once.
+      const [user] = await tx
+        .select({ id: users.id, draft: users.feedbackDraft })
+        .from(users)
+        .where(eq(users.telegramId, telegramId))
+        .for('update');
+      if (user?.draft?.messageId !== messageId) return false;
+      if (send) {
+        await tx
+          .insert(feedback)
+          .values({ userId: user.id, ...user.draft })
+          .onConflictDoNothing();
+      }
+      await tx.update(users).set({ feedbackDraft: null }).where(eq(users.id, user.id));
+      return true;
+    });
+  }
+
+  async listFeedback(offset: number, limit: number) {
+    const { feedback } = schema;
+    return this.db
+      .select({ text: feedback.text, at: feedback.createdAt })
+      .from(feedback)
+      .orderBy(desc(feedback.createdAt), desc(feedback.userId), desc(feedback.messageId))
+      .limit(limit)
+      .offset(offset);
   }
 
   async addTrip(userId: string, trip: NewTrip): Promise<Trip> {

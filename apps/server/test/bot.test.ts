@@ -1,6 +1,7 @@
 import { RODALIES } from '@rodalies-radar/core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createBot } from '../src/bot/bot.ts';
+import { feedbackPrompt } from '../src/bot/texts.ts';
 import { Repo } from '../src/repo.ts';
 import { schema } from '../src/db/index.ts';
 import {
@@ -32,6 +33,7 @@ describe('bot', () => {
   };
 
   beforeEach(async () => {
+    asked.length = 0;
     repo = new Repo(await testDb());
     const fake = fakeTelegram();
     sent = fake.sent;
@@ -50,6 +52,59 @@ describe('bot', () => {
       },
     });
     await bot.init();
+  });
+
+  it('accepts feedback alongside a trip dialog and deletes it with the account', async () => {
+    await bot.handleUpdate(textUpdate('/viaje'));
+    await bot.handleUpdate(textUpdate('/feedback'));
+    expect(texts(sent).at(-1)).toBe(feedbackPrompt);
+    expect(sent.at(-1)?.payload.reply_markup).toMatchObject({ force_reply: true });
+
+    const update = textUpdate('El aviso llegó tarde.\n<Gracias>');
+    Object.assign(update.message!, {
+      reply_to_message: {
+        message_id: 102,
+        date: 0,
+        chat: update.message!.chat,
+        from: BOT_INFO,
+        text: feedbackPrompt,
+      },
+    });
+    await bot.handleUpdate(update);
+    const send = lastButtons(sent).find((b) => b.data.startsWith('fb:send:'))!;
+    expect(texts(sent).at(-1)).toContain('El aviso llegó tarde.\n<Gracias>');
+    expect(await repo.listFeedback(0, 25)).toEqual([]);
+    expect(asked).toEqual([]);
+
+    await bot.handleUpdate(callbackUpdate(send.data));
+    expect(texts(sent).at(-1)).toContain('Gracias, tu comentario ha llegado');
+    await bot.handleUpdate(callbackUpdate(send.data));
+    expect(await repo.listFeedback(0, 25)).toMatchObject([
+      { text: 'El aviso llegó tarde.\n<Gracias>' },
+    ]);
+
+    await bot.handleUpdate(textUpdate('Gavà'));
+    expect(texts(sent).at(-1)).toContain('Desde <b>Gavà</b>');
+    await bot.handleUpdate(textUpdate('/borrar'));
+    await bot.handleUpdate(callbackUpdate('borrar:yes'));
+    expect(await repo.listFeedback(0, 25)).toEqual([]);
+  });
+
+  it('ignores stale confirmations, discards cancelled drafts and validates length', async () => {
+    await bot.handleUpdate(textUpdate(`/feedback ${'a'.repeat(2001)}`));
+    expect(texts(sent).at(-1)).toBe(feedbackPrompt);
+
+    await bot.handleUpdate(textUpdate('/feedback Este es el primero'));
+    const first = lastButtons(sent)[0]!.data;
+    await bot.handleUpdate(textUpdate('/feedback Este es el segundo'));
+    const [send, cancel] = lastButtons(sent);
+    await bot.handleUpdate(callbackUpdate(first));
+    expect(texts(sent).at(-1)).toContain('ya se ha resuelto');
+    await bot.handleUpdate(callbackUpdate(cancel!.data));
+    expect(texts(sent).at(-1)).toBe('Comentario cancelado.');
+    await bot.handleUpdate(callbackUpdate(send!.data));
+    expect(await repo.listFeedback(0, 25)).toEqual([]);
+    expect(asked).toEqual([]);
   });
 
   it('onboards: /start shows the unofficial notice, then saves a trip step by step', async () => {

@@ -194,6 +194,7 @@ void bot.start({
 // ── HTTP: /health and the dashboard API ────────────────────────────────────────────────────
 const http = await createHttp({
   repo,
+  feedbackToken: process.env.FEEDBACK_ADMIN_TOKEN ?? '',
   health: () => {
     const f = feedView();
     return {

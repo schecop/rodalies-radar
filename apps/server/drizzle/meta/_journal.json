@@ -43,6 +43,13 @@
       "when": 1796552197823,
       "tag": "0005_one_day_trips",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796597909661,
+      "tag": "0006_feedback",
+      "breakpoints": true
     }
   ]
 }
