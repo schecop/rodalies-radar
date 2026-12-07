@@ -121,6 +121,41 @@ const dep = (input: Record<string, unknown>, c = ctx()) => {
 const times = (r: Res) => r.trains.map((t) => t.departs);
 
 describe('agent tools', () => {
+  it('identifies Sants as an intermediate stop even when trains continue to different termini', () => {
+    const b = createTimetableBuilder();
+    b.routes('route_id\n51T0007R2S');
+    b.calendar('service_id,start_date,end_date\n5140L,20261207,20261207');
+    b.stops(
+      'stop_id,stop_name,stop_lat,stop_lon\n1,Calafell,0,0\n2,Platja de Castelldefels,0,0\n3,Barcelona-Sants,0,0\n4,Barcelona Estació de França,0,0\n5,Sant Andreu,0,0',
+    );
+    b.trips(
+      'route_id,service_id,trip_id\n51T0007R2S,5140L,5140L28001R2S\n51T0007R2S,5140L,5140L28002R2S',
+    );
+    b.stopTimeLine('trip_id,arrival_time,departure_time,stop_id,stop_sequence');
+    for (const line of [
+      '5140L28001R2S,08:00:00,08:00:00,1,1',
+      '5140L28001R2S,08:45:00,08:45:00,3,2',
+      '5140L28001R2S,09:00:00,09:00:00,4,3',
+      '5140L28002R2S,08:05:00,08:05:00,2,1',
+      '5140L28002R2S,08:30:00,08:30:00,3,2',
+      '5140L28002R2S,08:50:00,08:50:00,5,3',
+    ])
+      b.stopTimeLine(line);
+    const c = ctx({ timetable: b.build(), snapshot: null });
+    for (const [from, towards, arrives] of [
+      ['Calafell', 'Barcelona Estació de França', '08:45'],
+      ['Platja de Castelldefels', 'Sant Andreu', '08:30'],
+    ]) {
+      for (const now of [NOW, new Date('2026-12-06T07:25:00+01:00')]) {
+        expect(
+          dep({ from, to: 'Barcelona-Sants', date: '2026-12-07', after: '08:00' }, { ...c, now })
+            .trains,
+        ).toMatchObject([{ towards, to: 'Barcelona-Sants', arrives }]);
+      }
+      expect(dep({ from, after: '08:00' }, c).trains[0]).not.toHaveProperty('to');
+    }
+  });
+
   it('departures: live delays, names instead of ids, and the alerts on the section only', () => {
     const { result, isError } = run('departures', { from: 'castelldefels', to: 'sants' });
     expect(isError).toBe(false);
@@ -223,6 +258,47 @@ describe('agent tools', () => {
     });
   });
 
+  it('keeps origin-line road notices as unverified context when no route exists', () => {
+    const b = createTimetableBuilder();
+    b.routes('route_id\n51T0001R3\n51T0002R4\n51T0003R2N\n');
+    b.calendar('service_id,start_date,end_date\n5140L,20261207,20261207');
+    b.stops(
+      'stop_id,stop_name,stop_lat,stop_lon\n1,Vic,0,0\n2,La Garriga,0,0\n3,Barcelona Fabra i Puig,0,0\n4,Barcelona-Sants,0,0\n5,Aeroport,0,0',
+    );
+    b.trips(
+      'route_id,service_id,trip_id\n51T0001R3,5140L,5140L12345R3\n51T0002R4,5140L,5140L12346R4\n51T0003R2N,5140L,5140L12347R2N',
+    );
+    b.stopTimeLine('trip_id,arrival_time,departure_time,stop_id,stop_sequence');
+    b.stopTimeLine('5140L12345R3,07:00:00,07:00:00,1,1');
+    b.stopTimeLine('5140L12345R3,07:30:00,07:30:00,2,2');
+    b.stopTimeLine('5140L12346R4,08:00:00,08:00:00,3,1');
+    b.stopTimeLine('5140L12346R4,08:30:00,08:30:00,4,2');
+    b.stopTimeLine('5140L12347R2N,09:00:00,09:00:00,4,1');
+    b.stopTimeLine('5140L12347R2N,09:30:00,09:30:00,5,2');
+    const text =
+      'Circulaci\u00f3n ferroviaria entre La Garriga - Puigcerd\u00e0/La Tor de Querol. Servicio alternativo por carretera entre Fabra i Puig - La Garriga. Servicio complementario por carretera entre La Garriga - Puigcerd\u00e0/La Tor de Querol.';
+    const snap = snapshot();
+    snap.alerts = new Map([
+      ['R3', alert({ id: 'R3', lines: ['R3'], text })],
+      ['R4', alert({ id: 'R4', lines: ['R4'], text: 'Obras en Barcelona-Sants.' })],
+    ]);
+    const c = ctx({ timetable: b.build(), snapshot: snap });
+    for (const to of ['Sants', 'Aeroport', 'Barcelona']) {
+      const { result } = run('plan_journey', { from: 'Vic', to }, c);
+      expect(result).toMatchObject({
+        journeys: [],
+        origin_line_alerts: [{ lines: ['R3'], text }],
+        origin_line_alerts_scope: expect.stringContaining('unverified'),
+      });
+    }
+    expect(run('line_status', { line: 'R3' }, c).result).toMatchObject({
+      alerts: [{ text }],
+    });
+    expect(
+      run('plan_journey', { from: 'Vic', to: 'Sants' }, ctx({ ...c, snapshot: null })).result,
+    ).toMatchObject({ alerts: expect.stringMatching(/^unknown/) });
+  });
+
   it('my_trips: a line watch comes with its section live status, both ways', () => {
     const line = {
       kind: 'line' as const,
@@ -288,7 +364,7 @@ describe('agent tools', () => {
     const { result } = run('plan_journey', { from: 'Castelldefels', to: 'Sants' }, night);
     expect(result).toMatchObject({
       journeys: [],
-      note: expect.stringContaining('service has ended'),
+      note: expect.stringContaining('first timetable journey'),
       next_service: { day: expect.stringContaining('Tue'), departs: '06:02', arrives: '06:25' },
     });
   });
@@ -319,7 +395,7 @@ describe('departures: whole-day questions with their coverage (F24, F26)', () =>
           trains: 35,
           first: '06:12',
           last: '00:15',
-          every_min: 30,
+          gap_range_min: { min: 30, max: 93 },
         },
       ],
     });
@@ -370,8 +446,11 @@ describe('departures: whole-day questions with their coverage (F24, F26)', () =>
       { line: 'R2S', towards: 'Barcelona-Sants', trains: 2, first: '20:12', last: '20:42' },
     ]);
     const long = dep({ from: 'Gavà', after: '10:00', pick: 'all' });
-    expect(long).toMatchObject({ total: 27, shown: 'first 12 of 27', more_after: false });
-    expect(long.trains).toHaveLength(12);
+    expect(long).toMatchObject({ total: 27, shown: 'all 27', more_after: false });
+    expect(long.trains).toHaveLength(27);
+    const fourteen = dep({ from: 'Gav?', after: '06:00', before: '13:00', pick: 'all' });
+    expect(fourteen).toMatchObject({ total: 14, shown: 'all 14' });
+    expect(fourteen.trains).toHaveLength(14);
   });
 
   it('next: through midnight, then the first train of the next service day', () => {
@@ -437,13 +516,33 @@ describe('departures: whole-day questions with their coverage (F24, F26)', () =>
     expect(early.next_day_last).toBeUndefined();
   });
 
-  it('before 04:00, today’s calendar date means the service still running, with live data', () => {
-    const r = dep({ from: 'Gavà', date: '2026-12-08' }, at('2026-12-08T00:10:00+01:00'));
+  it('before 04:00, an omitted date uses the service still running, with live data', () => {
+    const r = dep({ from: 'Gavà' }, at('2026-12-08T00:10:00+01:00'));
     expect(r).toMatchObject({
       day: expect.stringMatching(/^2026-12-07 Mon \(tonight's service/),
       feed: { live_data: 'ok' },
     });
     expect(times(r)).toEqual(['00:15']);
+  });
+
+  it('before 04:00, an explicit calendar date keeps its evening timetable', () => {
+    const r = dep(
+      { from: 'Gavà', date: '2026-12-07', after: '19:00', before: '22:30', pick: 'all' },
+      at('2026-12-07T01:28:00+01:00'),
+    );
+    expect(r).toMatchObject({ day: '2026-12-07 Mon', covers: { after: '19:00', before: '22:30' } });
+    expect(times(r)).toEqual(['19:12', '19:42', '20:12', '20:42', '21:12', '21:42', '22:12']);
+    expect(r.trains[0]).not.toHaveProperty('live');
+  });
+
+  it('an explicit service date still includes its trains after midnight', () => {
+    const r = dep(
+      { from: 'Gavà', date: '2026-12-07', after: '00:10', before: '00:20', pick: 'all' },
+      at('2026-12-08T00:10:00+01:00'),
+    );
+    expect(r.day).toMatch(/^2026-12-07 Mon/);
+    expect(times(r)).toEqual(['00:15']);
+    expect(r).toHaveProperty('feed');
   });
 
   it('"no direct train" only when the whole day has none, not for an empty range', () => {
@@ -454,11 +553,47 @@ describe('departures: whole-day questions with their coverage (F24, F26)', () =>
   });
 
   it('how often: every_min for the whole range to a destination', () => {
-    expect(dep({ from: 'Castelldefels', to: 'Sants' })).toMatchObject({ every_min: 30 });
+    expect(dep({ from: 'Castelldefels', to: 'Sants' })).toMatchObject({
+      gap_range_min: { min: 30, max: 93 },
+    });
     // No destination but one direction (only the R2N leaves Sants here): its frequency.
     expect(dep({ from: 'Sants', after: '07:00' })).toMatchObject({ every_min: 30 });
     // Too few trains left to tell a frequency.
     expect(dep({ from: 'Gavà', after: '22:00' })).not.toHaveProperty('every_min');
+  });
+
+  it('reports alternating 20 and 10 minute intervals instead of a misleading frequency', () => {
+    const b = createTimetableBuilder();
+    b.routes('route_id\n51T0007R2S\n');
+    b.calendar('service_id,start_date,end_date\n5140L,20261207,20261207');
+    b.stops(
+      'stop_id,stop_name,stop_lat,stop_lon\n71705,Castelldefels,0,0\n71801,Barcelona-Sants,0,0\n',
+    );
+    b.stopTimeLine('trip_id,arrival_time,departure_time,stop_id,stop_sequence');
+    const trips = ['route_id,service_id,trip_id'];
+    for (let i = 0; i < 16; i++) {
+      const id = `5140L${28100 + i}R2S`;
+      const minutes = 17 * 60 + 9 + Math.floor(i / 2) * 30 + (i % 2) * 20;
+      const time = (m: number) =>
+        `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}:00`;
+      trips.push(`51T0007R2S,5140L,${id}`);
+      b.stopTimeLine(`${id},${time(minutes)},${time(minutes)},71705,1`);
+      b.stopTimeLine(`${id},${time(minutes + 20)},${time(minutes + 20)},71801,2`);
+    }
+    b.trips(trips.join('\n'));
+    const r = dep(
+      { from: 'Castelldefels', to: 'Sants', after: '17:00', pick: 'all' },
+      ctx({ timetable: b.build() }),
+    );
+    expect(r).toMatchObject({
+      total: 16,
+      shown: 'all 16',
+      gap_range_min: { min: 10, max: 20 },
+      by_line: [{ gap_range_min: { min: 10, max: 20 } }],
+    });
+    expect(r).not.toHaveProperty('every_min');
+    expect((r.by_line as object[])[0]).not.toHaveProperty('every_min');
+    expect(times(r).slice(0, 4)).toEqual(['17:09', '17:29', '17:39', '17:59']);
   });
 
   it('F28: "how many between X and Y" and "how often" come per line and direction', () => {
@@ -639,6 +774,7 @@ describe('compactForHistory', () => {
       towards: 'Barcelona-Sants',
       departs: '07:32',
       arrives: '07:55',
+      to: 'Barcelona-Sants',
       live: '+8 min',
       expected_departure: '07:40',
       expected_arrival: '08:03',

@@ -206,10 +206,11 @@ export interface LineSummary {
   first: string;
   last: string;
   /**
-   * Median minutes between trains of one direction, with at least 4 of them (fewer say little
+   * Exact minutes between trains of one direction, with at least 4 of them (fewer say little
    * about frequency). Absent per line.
    */
   everyMin?: number;
+  gapRangeMin?: { min: number; max: number };
 }
 
 /** The stop a departure calls at next: its direction, whatever its terminus. */
@@ -217,10 +218,7 @@ function nextStopId(d: Departure): string {
   return d.trip.stops[d.trip.stops.indexOf(d.from) + 1]?.stopId ?? '';
 }
 
-/**
- * Median minutes between consecutive departures, with at least 4 of them; null with fewer, which
- * say little about frequency.
- */
+/** Median minutes between consecutive departures, with at least four trains. */
 export function medianGapMin(departures: readonly Departure[]): number | null {
   if (departures.length < 4) return null;
   const gaps = departures
@@ -228,6 +226,19 @@ export function medianGapMin(departures: readonly Departure[]): number | null {
     .map((d, i) => Math.round((d.departsAt - departures[i]!.departsAt) / 60_000))
     .sort((a, b) => a - b);
   return gaps[Math.floor(gaps.length / 2)]!;
+}
+
+/** Report an exact interval only when every consecutive gap is equal. */
+export function departureGaps(
+  departures: readonly Departure[],
+): { everyMin: number } | { gapRangeMin: { min: number; max: number } } | null {
+  if (departures.length < 4) return null;
+  const gaps = departures
+    .slice(1)
+    .map((d, i) => Math.round((d.departsAt - departures[i]!.departsAt) / 60_000));
+  const min = Math.min(...gaps);
+  const max = Math.max(...gaps);
+  return min === max ? { everyMin: min } : { gapRangeMin: { min, max } };
 }
 
 /**
@@ -255,7 +266,7 @@ export function summarizeDepartures(
   const groupedBy = byDirection.length > maxGroups ? 'line' : 'direction';
   const groups = groupedBy === 'line' ? group((d) => d.trip.line) : byDirection;
   const rows = groups.map((list): LineSummary => {
-    const every = groupedBy === 'direction' ? medianGapMin(list) : null;
+    const gaps = groupedBy === 'direction' ? departureGaps(list) : null;
     return {
       line: list[0]!.trip.line,
       ...(groupedBy === 'direction' ? { towards: headsigns(list) } : {}),
@@ -263,7 +274,7 @@ export function summarizeDepartures(
       first: formatMadridTime(list[0]!.departsAt),
       last: formatMadridTime(list[list.length - 1]!.departsAt),
       // Per line, both directions interleave: a gap between them is not a frequency.
-      ...(every !== null ? { everyMin: every } : {}),
+      ...(gaps ?? {}),
     };
   });
   return { groupedBy, rows: rows.sort((a, b) => b.trains - a.trains) };

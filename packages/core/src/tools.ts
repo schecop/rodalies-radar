@@ -20,7 +20,7 @@ import {
   madridClock,
   nextTrains,
   serviceTimeToEpoch,
-  medianGapMin,
+  departureGaps,
   shiftDate,
   summarizeDepartures,
   withLive,
@@ -132,9 +132,8 @@ function serviceNow(ctx: ToolContext): { date: string; sec: number } {
 
 /**
  * The service day asked for ("YYYY-MM-DD", default today), checked against the loaded calendar:
- * a day the timetable does not cover is an error, never an empty list. Before the day start,
- * today's calendar date ("2026-12-08" at 00:30) means the service still running (the 7th), so
- * "today" keeps its live data.
+ * a day the timetable does not cover is an error, never an empty list. An explicit date always
+ * names that service day; only the default follows the service still running after midnight.
  */
 function serviceDay(ctx: ToolContext, date: unknown): { date: string; isToday: boolean } {
   const today = serviceNow(ctx);
@@ -143,7 +142,6 @@ function serviceDay(ctx: ToolContext, date: unknown): { date: string; isToday: b
     const m = typeof date === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.trim()) : null;
     if (!m) throw new ToolInputError('date must be YYYY-MM-DD');
     d = `${m[1]}${m[2]}${m[3]}`;
-    if (d === madridClock(ctx.now).date) d = today.date;
   }
   const { firstServiceDate: first, lastServiceDate: last } = ctx.timetable;
   if (!first || !last || d < first || d > last)
@@ -364,7 +362,7 @@ const findStation: ToolDef = {
 const PICKS = ['next', 'first', 'last', 'all'] as const;
 type Pick = (typeof PICKS)[number];
 /** Rows listed per pick: fixed, so the model never chooses a window (F26). */
-const ROWS: Record<Pick, number> = { next: 4, first: 3, last: 3, all: 12 };
+const ROWS: Record<Pick, number> = { next: 4, first: 3, last: 3, all: 100 };
 
 /**
  * Departures over a range of one service day. The result covers the whole range (default: now to
@@ -376,7 +374,7 @@ const ROWS: Record<Pick, number> = { next: 4, first: 3, last: 3, all: 12 };
 const departuresTool: ToolDef = {
   name: 'departures',
   description:
-    'Departures from a station on one service day, from the timetable, with live delays, cancellations and alerts for today. One call answers next trains, first or last train, the latest of any line, trains between two times, how many and how often. The result says what it covers (day, times, lines) and whether there are more trains before or after the rows shown. Times are Europe/Madrid.',
+    'Departures from a station on one service day, from the timetable, with live delays, cancellations and alerts for today. When a destination is requested, each row stops there: to names that stop and arrives is its scheduled arrival; towards is the train’s final destination and may be beyond it. One call answers next trains, first or last train, the latest of any line, trains between two times, how many and how often. The result says what it covers (day, times, lines) and whether there are more trains before or after the rows shown. Frequency is every_min only for equal intervals; gap_range_min gives the minimum and maximum minutes when intervals vary. Times are Europe/Madrid.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -390,7 +388,11 @@ const departuresTool: ToolDef = {
         type: 'string',
         description: 'Only this line, e.g. "R2S"; "R2" covers R2, R2N and R2S (optional)',
       },
-      date: { type: 'string', description: 'YYYY-MM-DD service day (optional, default today)' },
+      date: {
+        type: 'string',
+        description:
+          'YYYY-MM-DD service day exactly as requested (optional; omit for the service running now, including after midnight)',
+      },
       after: {
         type: 'string',
         description:
@@ -487,7 +489,7 @@ const departuresTool: ToolDef = {
     const moreAfter = day.some((d) => d.from.departure > beforeSec);
 
     const name = (d: Departure) =>
-      city && d.to ? ctx.timetable.stations.get(d.to.stopId)?.name : undefined;
+      d.to ? ctx.timetable.stations.get(d.to.stopId)?.name : undefined;
     const row = (d: Departure | LiveDeparture) =>
       'live' in d ? departureJson(d, name(d), nowMs) : scheduledJson(d, name(d));
     const hhmm = (sec: number) => formatMadridTime(serviceTimeToEpoch(date, sec));
@@ -551,7 +553,7 @@ const departuresTool: ToolDef = {
     // How often, for the whole range: to a destination (any line) or in one direction. Never
     // across directions: a gap between trains going opposite ways is not a frequency (F28).
     const oneDirection = summary.groupedBy === 'direction' && summary.rows.length === 1;
-    const every = toIds || oneDirection ? medianGapMin(range) : null;
+    const gaps = toIds || oneDirection ? departureGaps(range) : null;
     // Per line and direction: when the rows do not show the whole range, and for any range or
     // "all" question even when they do, so "how many of each line" is never counted by hand (F28).
     const withByLine =
@@ -593,7 +595,8 @@ const departuresTool: ToolDef = {
           }
         : {}),
       ...(isToday ? { feed: feedStatus(ctx) } : {}),
-      ...(every !== null ? { every_min: every } : {}),
+      ...(gaps && 'everyMin' in gaps ? { every_min: gaps.everyMin } : {}),
+      ...(gaps && 'gapRangeMin' in gaps ? { gap_range_min: gaps.gapRangeMin } : {}),
       trains: rows.map(row),
       ...(withByLine
         ? {
@@ -605,6 +608,7 @@ const departuresTool: ToolDef = {
               first: s.first,
               last: s.last,
               ...(s.everyMin !== undefined ? { every_min: s.everyMin } : {}),
+              ...(s.gapRangeMin ? { gap_range_min: s.gapRangeMin } : {}),
             })),
           }
         : {}),
@@ -715,9 +719,28 @@ const planJourney: ToolDef = {
       ...(journeys.length === 0
         ? {
             note: nextService
-              ? 'No journey in the next 3 hours: service has ended for now. next_service is the first journey of the next service day.'
+              ? 'No journey with at most one change in the next 3 hours. next_service is the first timetable journey found for the next service day; check the alerts.'
               : 'No journey with at most one change in the next 3 hours. Check the alerts.',
             ...(nextService ? { next_service: nextService } : {}),
+            // With no route, its intermediate stations are unknown. Preserve notices for lines
+            // serving the origin as context, without claiming they affect this particular trip.
+            ...(ctx.snapshot
+              ? {
+                  origin_line_alerts: [...ctx.snapshot.alerts.values()]
+                    .filter((a) =>
+                      from.station.lines.some(
+                        (line) =>
+                          a.lines.includes(line) &&
+                          (!a.taggedAllLines ||
+                            new RegExp(`(^|[^A-Z0-9])${line}($|[^A-Z0-9])`).test(a.text)) &&
+                          !lineNamedOnlyAsAlternative(a.text, line),
+                      ),
+                    )
+                    .map((a) => alertJson(a, nowSec)),
+                  origin_line_alerts_scope:
+                    'Notices on lines serving the origin; relevance to this journey is unverified.',
+                }
+              : {}),
           }
         : {}),
       alerts: alertsField(ctx, from.station.id, to?.id ?? null, nowSec),
