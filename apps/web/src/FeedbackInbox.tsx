@@ -5,8 +5,13 @@ interface FeedbackPage {
   hasMore: boolean;
 }
 
-export function FeedbackInbox() {
-  const [token, setToken] = useState('');
+export function FeedbackInbox({
+  token,
+  setToken,
+}: {
+  token: string;
+  setToken: (value: string) => void;
+}) {
   const [feedback, setFeedback] = useState<FeedbackPage | null>(null);
   const [page, setPage] = useState(1);
   const [busy, setBusy] = useState(false);
@@ -40,7 +45,9 @@ export function FeedbackInbox() {
 
   return (
     <section className="panel feedback-inbox" aria-labelledby="feedback-title" aria-busy={busy}>
-      <h2 id="feedback-title">Feedback de Telegram</h2>
+      <h2 id="feedback-title" tabIndex={-1}>
+        Feedback de Telegram
+      </h2>
       {feedback ? (
         <>
           <div className="filters">

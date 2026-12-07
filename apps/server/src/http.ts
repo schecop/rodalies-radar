@@ -6,6 +6,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { sql } from 'drizzle-orm';
 import type { Repo } from './repo.ts';
+import { dashboard, reviewTurns } from './dashboard.ts';
 
 export interface HttpDeps {
   repo: Repo;
@@ -27,6 +28,30 @@ export async function createHttp(deps: HttpDeps): Promise<FastifyInstance> {
     const days = Math.min(90, Math.max(1, Number(req.query.days ?? 7) || 7));
     return stats(deps.repo, days, req.query.tests === '1');
   });
+
+  app.get<{ Querystring: { days?: string; tests?: string } }>(
+    '/api/dashboard',
+    async (req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      const days = Number(req.query.days ?? 7);
+      if (![1, 7, 30].includes(days)) return reply.code(400).send({ error: 'Invalid period' });
+      return dashboard(deps.repo, days, req.query.tests === '1');
+    },
+  );
+
+  app.get<{ Querystring: { days?: string; tests?: string; sample?: string } }>(
+    '/api/review',
+    async (req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      if (!feedbackAuth) return reply.code(503).send({ error: 'Review is disabled' });
+      if (!timingSafeEqual(feedbackAuth, hash(req.headers.authorization ?? ''))) {
+        return reply.header('WWW-Authenticate', 'Bearer').code(401).send({ error: 'Unauthorized' });
+      }
+      const days = Number(req.query.days ?? 7);
+      if (![1, 7, 30].includes(days)) return reply.code(400).send({ error: 'Invalid period' });
+      return reviewTurns(deps.repo, days, req.query.tests === '1', req.query.sample === '1');
+    },
+  );
 
   app.get<{ Querystring: { page?: string } }>('/api/feedback', async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
@@ -107,20 +132,11 @@ export async function stats(repo: Repo, days: number, includeTests = false) {
            max(at) filter (where ok) as last_ok_at
     from feed_polls where at > ${since}`);
 
-  const failures = await rows(sql`
-    select at, outcome, tools, latency_ms, trace_id, left(error, 200) as error
-    from agent_turns where at > ${since} and outcome not in ('ok', 'capped_user') and ${real}
-    order by at desc limit 20`);
-
-  const base = (process.env.LANGFUSE_BASE_URL ?? 'https://cloud.langfuse.com').replace(/\/$/, '');
-  const projectId = process.env.LANGFUSE_PROJECT_ID;
   return {
     days,
     generatedAt: new Date().toISOString(),
-    /** For links from a failed turn to its trace; null without a project id. */
-    traceUrl: projectId ? `${base}/project/${projectId}/traces/` : null,
     users,
-    agent: { ...agent, outcomes, tools, intents, perDay, failures },
+    agent: { ...agent, outcomes, tools, intents, perDay },
     warnings: { ...warnings, types: warningTypes },
     feed,
   };
