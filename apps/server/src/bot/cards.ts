@@ -23,6 +23,9 @@ export interface CardInput {
   liveIncidents: Alert[];
   plannedNotices: Alert[];
   next: LiveDeparture[];
+  departure?: { observedAt: string; delaySec: number | null } | null;
+  pending?: boolean;
+  alertsUnavailable?: boolean;
   /** Renfe's feed timestamp (seconds) and when we fetched it, or the outage start. */
   feed: { timestamp: number | null; fetchedAt: Date } | { downSince: Date };
   now: Date;
@@ -80,7 +83,21 @@ export function renderCard(c: CardInput): string {
       `ℹ️ Tu tren habitual (${esc(c.substitute.line)} ${esc(c.substitute.trainNumber)} de las ${c.substitute.usualTime}) no circula hoy: vigilo este.`,
     );
   }
-  lines.push(statusText(d.live, d));
+  if (c.departure) {
+    if (d.live.kind === 'live' && d.live.cancelled) lines.push(statusText(d.live, d));
+    const delay =
+      c.departure.delaySec === null
+        ? 'sin retraso comunicado'
+        : `último retraso comunicado: +${Math.max(0, Math.round(c.departure.delaySec / 60))} min`;
+    lines.push(
+      `🚉 Renfe indicó a las ${formatMadridTime(new Date(c.departure.observedAt).getTime())} que el tren ya había pasado por ${esc(c.fromName)} (${delay}).`,
+    );
+  } else {
+    lines.push(statusText(d.live, d));
+  }
+  if (c.pending) lines.push('⏳ Cambio en observación, pendiente de confirmar.');
+  if (c.alertsUnavailable)
+    lines.push('⚠️ Renfe no indica la fecha de sus alertas: no puedo confirmar las incidencias.');
   for (const a of c.liveIncidents)
     lines.push(`⚠️ <b>Incidencia en tu tramo:</b> ${esc(clip(a.text, 280))}`);
   for (const a of c.plannedNotices) lines.push(`🚧 ${esc(clip(a.text, 320))}`);
@@ -126,9 +143,12 @@ export function renderNotification(i: NotificationInput): string {
   switch (i.n.type) {
     case 'cancelled':
       return `❌ <b>Cancelado</b> ${mine}.${altText}`;
+    case 'restored':
+      return `✅ Renfe vuelve a mostrar ${mine} sin cancelación.`;
     case 'delayed': {
-      const arr = d.expectedArrival ? `, llegada ~${formatMadridTime(d.expectedArrival)}` : '';
-      return `⏱️ ${cap(mine)} va con <b>+${i.n.delayMin} min</b>: sale ~${formatMadridTime(d.expectedDeparture)}${arr}.${i.n.previousMin !== null ? ` (antes +${i.n.previousMin})` : ''}`;
+      const delayMs = i.n.delayMin * 60_000;
+      const arr = d.arrivesAt ? `, llegada ~${formatMadridTime(d.arrivesAt + delayMs)}` : '';
+      return `⏱️ ${cap(mine)} va con al menos <b>+${i.n.delayMin} min</b>: salida ~${formatMadridTime(d.departsAt + delayMs)}${arr}.${i.n.previousMin !== null ? ` (antes +${i.n.previousMin})` : ''}`;
     }
     case 'recovered':
       return `✅ ${cap(mine)} vuelve a ir casi en hora (+${i.n.delayMin} min).`;
@@ -201,6 +221,8 @@ export interface LineCardInput extends LineSection {
   back: LiveDeparture[];
   feed: { timestamp: number | null; fetchedAt: Date } | { downSince: Date };
   now: Date;
+  pending?: boolean;
+  alertsUnavailable?: boolean;
 }
 
 function healthText(h: SectionHealth | null, downSince: Date | null): string {
@@ -230,11 +252,15 @@ export function renderLineCard(c: LineCardInput): string {
   const w = `${formatMinutesShort(c.window.start)}–${formatMinutesShort(c.window.end)}`;
   lines.push(`〰️ <b>${sectionLabel(c)}</b> · ${w}`);
   lines.push(healthText(c.health, 'downSince' in c.feed ? c.feed.downSince : null));
+  if (c.pending) lines.push('⏳ Cambio en observación, pendiente de confirmar.');
+  if (c.alertsUnavailable)
+    lines.push('⚠️ Renfe no indica la fecha de sus alertas: no puedo confirmar las incidencias.');
   for (const a of c.liveIncidents)
     lines.push(
       `⚠️ <b>Incidencia en tu tramo:</b> ${esc(clip(a.text, 280))}${alternativeNote(a.text, c)}`,
     );
-  if (c.health && c.liveIncidents.length === 0) lines.push('Sin incidencias en tu tramo ahora.');
+  if (c.health && !c.alertsUnavailable && c.liveIncidents.length === 0)
+    lines.push('Sin incidencias en tu tramo ahora.');
   for (const a of c.plannedNotices) {
     lines.push(`🚧 ${esc(clip(a.text, 320))}${alternativeNote(a.text, c)}`);
   }

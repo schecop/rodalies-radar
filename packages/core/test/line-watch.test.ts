@@ -141,7 +141,7 @@ describe('decideLineNotifications', () => {
     expect(r.notifications.map((n) => n.type)).toEqual(['disruption_over']);
   });
 
-  it('feed down: says so after 5 minutes, never reports incidents as resolved', () => {
+  it('reports a feed outage as a candidate and never resolves incidents while down', () => {
     const withIncident = decideLineNotifications(EMPTY_LINE_WATCH_STATE, {
       incidents: [alert('a')],
       health: healthy,
@@ -154,14 +154,14 @@ describe('decideLineNotifications', () => {
       feedDownSince: now - 60_000,
       now,
     });
-    expect(r.notifications).toEqual([]);
+    expect(r.notifications).toEqual([{ type: 'feed_down', since: now - 60_000 }]);
     r = decideLineNotifications(r.state, {
       incidents: null,
       health: null,
       feedDownSince: now - 6 * 60_000,
       now,
     });
-    expect(r.notifications).toEqual([{ type: 'feed_down', since: now - 6 * 60_000 }]);
+    expect(r.notifications).toEqual([]);
     expect(r.state.incidents).toHaveProperty('a');
     r = decideLineNotifications(r.state, {
       incidents: [alert('a')],

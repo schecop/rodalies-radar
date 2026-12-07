@@ -50,6 +50,20 @@
       "when": 1796597909661,
       "tag": "0006_feedback",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796619000000,
+      "tag": "0007_watched_departures",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796630000000,
+      "tag": "0008_pending_schedule_notices",
+      "breakpoints": true
     }
   ]
 }

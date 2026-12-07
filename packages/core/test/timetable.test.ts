@@ -192,6 +192,9 @@ describe('next trains and journeys', () => {
     expect(live?.live).toEqual({ kind: 'live', delaySec: 300, cancelled: false });
     expect(formatMadridTime(live!.expectedArrival!)).toBe('20:30');
 
+    snapshot.trains.get('5137V28382R2S')!.delaySec = null;
+    expect(withLive(departures, snapshot, AT_8PM)[0]?.live).toEqual({ kind: 'no_data' });
+
     const [down] = withLive(departures, null, AT_8PM, 123);
     expect(down?.live).toEqual({ kind: 'feed_unavailable', since: 123 });
 

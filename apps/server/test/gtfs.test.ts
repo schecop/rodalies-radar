@@ -47,10 +47,12 @@ describe('TimetableService', () => {
   it('downloads on first start, ignores an identical file, and diffs a new one', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'gtfs-'));
     const seen: string[][] = [];
+    const staged: Date[] = [];
     const service = new TimetableService(dir, {
       network: RODALIES,
       fetchImpl: fakeRenfe(zip(NORMAL), zip(NORMAL), zip(FROM_GAVA), 'down'),
       onChanges: (changes) => void seen.push(changes.map((c) => `${c.kind} ${c.trainNumber}`)),
+      onBeforeCommit: (_changes, readAt) => void staged.push(readAt),
       log: () => {},
       inWorker: false,
     });
@@ -58,10 +60,11 @@ describe('TimetableService', () => {
     expect(service.timetable.schedules.size).toBe(1);
 
     expect(await service.refresh()).toEqual([]);
-    expect(seen).toEqual([]);
+    expect(seen).toEqual([[]]);
 
     // fromDate is "today" in Madrid, so only check the change exists when 5 Dec is not past.
     const changes = await service.refresh();
+    expect(service.fetchedAt).toEqual(staged[0]);
     expect(service.timetable.schedules.size).toBe(2);
     expect((await readdir(dir)).sort()).toEqual([
       'fomento_transit.prev.zip',
@@ -69,7 +72,7 @@ describe('TimetableService', () => {
     ]);
     if (new Date() < new Date('2026-12-05T23:00:00Z')) {
       expect(changes.map((c) => [c.kind, c.dates])).toEqual([['changed', ['20261205']]]);
-      expect(seen).toEqual([['changed 25484']]);
+      expect(seen).toEqual([[], ['changed 25484']]);
     }
 
     // Renfe down: the refresh fails loudly, the timetable in use stays.
@@ -81,5 +84,23 @@ describe('TimetableService', () => {
   it('schedules the nightly refresh for 05:15 Madrid time', () => {
     expect(msUntilNextRefresh(new Date('2026-12-04T03:00:00Z'))).toBe(75 * 60_000); // 04:00 CET
     expect(msUntilNextRefresh(new Date('2026-12-04T19:00:00Z'))).toBe((9 * 60 + 15) * 60_000); // 20:00 CET
+  });
+
+  it('keeps the previous timetable if pending changes cannot be persisted', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gtfs-pending-'));
+    const service = new TimetableService(dir, {
+      network: RODALIES,
+      fetchImpl: fakeRenfe(zip(NORMAL), zip(FROM_GAVA)),
+      onBeforeCommit: () => {
+        throw new Error('pending storage unavailable');
+      },
+      log: () => {},
+      inWorker: false,
+    });
+    await service.start();
+    await expect(service.refresh()).rejects.toThrow('pending storage unavailable');
+    expect(service.timetable.schedules.size).toBe(1);
+    expect(await readdir(dir)).toContain('fomento_transit.zip');
+    expect(await readdir(dir)).not.toContain('fomento_transit.prev.zip');
   });
 });

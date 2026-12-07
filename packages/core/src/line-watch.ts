@@ -161,9 +161,6 @@ export interface LineWatchInput {
   now: number;
 }
 
-/** Feed down this long before saying so (a single failed poll is not news). */
-const FEED_DOWN_NOTICE_MS = 5 * 60_000;
-
 /** Pure state machine for one line watch window: what to send now, and the new state. */
 export function decideLineNotifications(
   state: LineWatchState,
@@ -173,7 +170,7 @@ export function decideLineNotifications(
   const next: LineWatchState = { ...state, incidents: { ...state.incidents } };
 
   if (input.feedDownSince !== null) {
-    if (!state.feedDownNotified && input.now - input.feedDownSince >= FEED_DOWN_NOTICE_MS) {
+    if (!state.feedDownNotified) {
       out.push({ type: 'feed_down', since: input.feedDownSince });
       next.feedDownNotified = true;
     }

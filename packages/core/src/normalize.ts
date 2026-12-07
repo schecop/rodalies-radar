@@ -46,6 +46,8 @@ export interface TrainStatus {
 export interface Snapshot {
   /** Feed header timestamp (seconds), or null if the feed did not send one. */
   feedTimestamp: number | null;
+  /** Alerts have their own publication clock; absent in snapshots saved by older versions. */
+  alertsTimestamp?: number | null;
   alerts: Map<string, Alert>;
   trains: Map<string, TrainStatus>;
 }
@@ -156,6 +158,7 @@ export function buildSnapshot(
 ): Snapshot {
   return {
     feedTimestamp: tripUpdatesFeed.header.timestamp ?? alertsFeed.header.timestamp ?? null,
+    alertsTimestamp: alertsFeed.header.timestamp ?? null,
     alerts: normalizeAlerts(alertsFeed, networkStops, network),
     trains: normalizeTrains(tripUpdatesFeed, network),
   };
@@ -173,6 +176,7 @@ function hash(s: string): string {
 /** JSON-safe form of a snapshot, for persisting the last state. */
 export interface SerializedSnapshot {
   feedTimestamp: number | null;
+  alertsTimestamp?: number | null;
   alerts: Alert[];
   trains: TrainStatus[];
 }
@@ -180,6 +184,7 @@ export interface SerializedSnapshot {
 export function serializeSnapshot(s: Snapshot): SerializedSnapshot {
   return {
     feedTimestamp: s.feedTimestamp,
+    ...(s.alertsTimestamp !== undefined ? { alertsTimestamp: s.alertsTimestamp } : {}),
     alerts: [...s.alerts.values()],
     trains: [...s.trains.values()],
   };
@@ -188,6 +193,7 @@ export function serializeSnapshot(s: Snapshot): SerializedSnapshot {
 export function deserializeSnapshot(s: SerializedSnapshot): Snapshot {
   return {
     feedTimestamp: s.feedTimestamp,
+    ...(s.alertsTimestamp !== undefined ? { alertsTimestamp: s.alertsTimestamp } : {}),
     alerts: new Map(s.alerts.map((a) => [a.id, a])),
     trains: new Map(s.trains.map((t) => [t.tripId, t])),
   };

@@ -328,11 +328,10 @@ export function withLive(
     } else {
       const status: TrainStatus | undefined = snapshot.trains.get(d.trip.tripId);
       if (status) {
-        live = {
-          kind: 'live',
-          delaySec: status.delaySec ?? 0,
-          cancelled: status.cancelled,
-        };
+        live =
+          status.delaySec === null && !status.cancelled
+            ? { kind: 'no_data' }
+            : { kind: 'live', delaySec: status.delaySec ?? 0, cancelled: status.cancelled };
         delayMs = (status.delaySec ?? 0) * 1000;
       } else {
         const tripStart = serviceTimeToEpoch(d.trip.serviceDate, d.trip.stops[0]!.departure);

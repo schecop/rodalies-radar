@@ -1,7 +1,8 @@
 /**
  * Advance notice of timetable changes: after the nightly refresh, tell each user whose usual train
  * changes on one of their days ("from Monday your 07:32 leaves at 07:40", "on the 9th it does not
- * run Castelldefels → Sants; the nearest is the 08:02"). Days ahead, not on the platform.
+ * run Castelldefels → Sants; the nearest is the 08:02"). The next independent download must
+ * confirm the change before a notice is sent.
  *
  * Templates only, no LLM. One message per trip and change, deduped through the notifications log
  * (a restart or a re-run of the same refresh never repeats it).
@@ -10,6 +11,7 @@ import {
   changeForTrip,
   formatMadridTime,
   formatMinutes,
+  madridClock,
   runsOn,
   usualTrainOn,
   type ScheduleChange,
@@ -25,6 +27,8 @@ export interface ScheduleNoticeDeps {
   quiet?: boolean;
   log?: (message: string, extra?: Record<string, unknown>) => void;
   now?: () => Date;
+  /** Time of this particular download; retries must reuse it. */
+  readAt?: Date;
 }
 
 const WEEKDAY = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
@@ -52,54 +56,116 @@ export async function notifyScheduleChanges(
   timetable: Timetable,
   deps: ScheduleNoticeDeps,
 ): Promise<number> {
-  if (!changes.length) return 0;
   const now = deps.now ?? (() => new Date());
+  const readAt = deps.readAt ?? now();
+  const today = madridClock(now()).date;
   const name = (id: string) => esc(timetable.stations.get(id)?.name ?? id);
+  const trips = await deps.repo.activeTrips();
+  const byId = new Map(trips.map((trip) => [trip.id, trip]));
   let sent = 0;
 
-  for (const trip of await deps.repo.activeTrips()) {
+  // Pending changes came from an earlier download. Only a later download of the timetable can
+  // confirm them; a restart or reprocessing the same read cannot do so.
+  for (const pending of await deps.repo.pendingScheduleNotices()) {
+    if (pending.detectedAt.getTime() >= readAt.getTime()) continue;
+    const trip = byId.get(pending.tripId);
+    const p = pending.payload;
+    const dates = p.dates.filter((date) => date >= today && trip && runsOn(trip, date));
+    const matches =
+      trip &&
+      trip.line === p.line &&
+      trip.trainNumber === p.trainNumber &&
+      trip.fromStationId === p.fromStationId &&
+      trip.toStationId === p.toStationId &&
+      trip.departureMin === p.departureMin &&
+      dates.length > 0 &&
+      dates.every((date) => {
+        const current = [...timetable.schedules.values()].find(
+          (s) => s.line === p.line && s.trainNumber === p.trainNumber && s.dates.has(date),
+        );
+        return (current?.id ?? null) === p.afterId;
+      });
+    if (!matches || !trip) {
+      await deps.repo.deletePendingScheduleNotice(pending.tripId, pending.changeKey);
+      continue;
+    }
+    if (await deps.repo.notificationSent(trip.id, pending.changeKey)) {
+      await deps.repo.deletePendingScheduleNotice(trip.id, pending.changeKey);
+      continue;
+    }
+    const mine = `tu ${esc(trip.line)} ${esc(trip.trainNumber)} de las ${formatMinutes(trip.departureMin)} (${name(trip.fromStationId)} → ${name(trip.toStationId)})`;
+    let text: string;
+    if (p.effect.kind === 'no_longer_serves') {
+      const sub = usualTrainOn(timetable, trip, dates[0]!);
+      const alt =
+        sub && sub.match === 'nearest'
+          ? ` El más cercano ese día: ${esc(sub.departure.trip.line)} de las ${formatMadridTime(sub.departure.departsAt)}.`
+          : '';
+      text = `📅 <b>Cambio de horario de Renfe:</b> ${mine} no hará tu trayecto el ${formatDates(dates)}.${alt} Ese día vigilaré el tren más cercano.`;
+    } else {
+      const newTime = formatMinutes(
+        Math.round((trip.departureMin * 60 + p.effect.departureShiftSec) / 60),
+      );
+      text = `📅 <b>Cambio de horario de Renfe:</b> ${mine} saldrá a las <b>${newTime}</b> (${shift(p.effect.departureShiftSec)}) el ${formatDates(dates)}.`;
+    }
+    text += '\n<i>Según el horario publicado; puede volver a cambiar.</i>';
+    await deps.sender.send(trip.telegramId, text, { silent: deps.quiet ?? false });
+    await deps.repo.logNotification({
+      userId: trip.userId,
+      tripId: trip.id,
+      type: 'schedule_change',
+      alertId: pending.changeKey,
+      trainNumber: trip.trainNumber,
+      detectedAt: pending.detectedAt,
+      sentAt: now(),
+    });
+    await deps.repo.deletePendingScheduleNotice(trip.id, pending.changeKey);
+    deps.log?.('schedule change notified', { pseudonym: trip.pseudonym, kind: p.effect.kind });
+    sent++;
+  }
+
+  await queueScheduleChanges(changes, deps.repo, readAt);
+  return sent;
+}
+
+/** Persist candidates before replacing the timetable file, so a crash cannot lose the first read. */
+export async function queueScheduleChanges(changes: ScheduleChange[], repo: Repo, readAt: Date) {
+  const today = madridClock(readAt).date;
+  for (const trip of await repo.activeTrips()) {
     for (const change of changes) {
       if (change.line !== trip.line || change.trainNumber !== trip.trainNumber) continue;
-      const dates = change.dates.filter((d) => runsOn(trip, d));
+      const dates = change.dates.filter((date) => date >= today && runsOn(trip, date));
       if (!dates.length) continue;
       const effect = changeForTrip(change, trip.fromStationId, trip.toStationId);
       if (effect.kind === 'unaffected' || effect.kind === 'new_option') continue;
-
+      // Express a shift against the user's saved train, not an intermediate timetable that may
+      // itself have been an unconfirmed transient change.
+      const afterDeparture = change.after?.stops.find(
+        (stop) => stop.stopId === trip.fromStationId,
+      )?.departure;
+      const confirmedEffect =
+        effect.kind === 'time_changed' && afterDeparture !== undefined
+          ? { ...effect, departureShiftSec: afterDeparture - trip.departureMin * 60 }
+          : effect;
+      if (confirmedEffect.kind === 'time_changed' && confirmedEffect.departureShiftSec === 0)
+        continue;
       const key = `schedule:${change.before?.id ?? '-'}>${change.after?.id ?? '-'}`;
-      if (await deps.repo.notificationSent(trip.id, key)) continue;
-
-      const mine = `tu ${esc(trip.line)} ${esc(trip.trainNumber)} de las ${formatMinutes(trip.departureMin)} (${name(trip.fromStationId)} → ${name(trip.toStationId)})`;
-      let text: string;
-      if (effect.kind === 'no_longer_serves') {
-        // The nearest replacement on the first affected day, from the new timetable.
-        const sub = usualTrainOn(timetable, trip, dates[0]!);
-        const alt =
-          sub && sub.match === 'nearest'
-            ? ` El más cercano ese día: ${esc(sub.departure.trip.line)} de las ${formatMadridTime(sub.departure.departsAt)}.`
-            : '';
-        text = `📅 <b>Cambio de horario de Renfe:</b> ${mine} no hará tu trayecto el ${formatDates(dates)}.${alt} Ese día vigilaré el tren más cercano.`;
-      } else {
-        const newTime = formatMinutes(
-          Math.round((trip.departureMin * 60 + effect.departureShiftSec) / 60),
-        );
-        text = `📅 <b>Cambio de horario de Renfe:</b> ${mine} saldrá a las <b>${newTime}</b> (${shift(effect.departureShiftSec)}) el ${formatDates(dates)}.`;
-      }
-      text += '\n<i>Según el horario publicado; puede volver a cambiar.</i>';
-
-      await deps.sender.send(trip.telegramId, text, { silent: deps.quiet ?? false });
-      const at = now();
-      await deps.repo.logNotification({
-        userId: trip.userId,
+      if (await repo.notificationSent(trip.id, key)) continue;
+      await repo.addPendingScheduleNotice({
         tripId: trip.id,
-        type: 'schedule_change',
-        alertId: key,
-        trainNumber: trip.trainNumber,
-        detectedAt: at,
-        sentAt: at,
+        changeKey: key,
+        payload: {
+          line: change.line,
+          trainNumber: change.trainNumber,
+          fromStationId: trip.fromStationId,
+          toStationId: trip.toStationId,
+          departureMin: trip.departureMin,
+          dates,
+          afterId: change.after?.id ?? null,
+          effect: confirmedEffect,
+        },
+        detectedAt: readAt,
       });
-      deps.log?.('schedule change notified', { pseudonym: trip.pseudonym, kind: effect.kind });
-      sent++;
     }
   }
-  return sent;
 }

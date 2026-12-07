@@ -8,6 +8,7 @@ import { testDb, testTimetable } from './helpers.ts';
 const timetable = testTimetable();
 // Monday 7 Dec 2026. R2S Castelldefels → Gavà → Sants every 30 min (07:02 = 28014, 07:32 = 28015…).
 const at = (hhmm: string) => new Date(`2026-12-07T${hhmm}:00+01:00`);
+const later = (hhmm: string) => new Date(at(hhmm).getTime() + 30_000);
 const tripId = (n: number) => `5140L${n}R2S`;
 
 function feed(
@@ -125,6 +126,8 @@ describe('line watch', () => {
     expect(card()!.html).toMatch(/Incidencia en tu tramo/);
 
     await w.tick(feed({ trains: { 28014: {} } }, at('07:10')), at('07:10'));
+    expect(notes()).toHaveLength(1);
+    await w.tick(feed({ trains: { 28014: {} } }, later('07:10')), later('07:10'));
     expect(notes().at(-1)).toMatch(/Ya no aparece la incidencia/);
 
     // An incident on another section (Aeroport) or line is not theirs.
@@ -139,14 +142,19 @@ describe('line watch', () => {
       feed({ trains: { 28015: { delayMin: 15 }, 28016: { delayMin: 22 } } }, at('07:30')),
       at('07:30'),
     );
-    expect(notes()).toEqual([expect.stringMatching(/Tu tramo va mal ahora.*2 de 2 trenes.*\+22/s)]);
+    expect(notes()).toEqual([]);
     expect(card()!.html).toMatch(/El tramo va mal/);
     await w.tick(
       feed({ trains: { 28015: { delayMin: 16 }, 28016: { delayMin: 20 } } }, at('07:31')),
       at('07:31'),
     );
-    expect(notes()).toHaveLength(1);
+    expect(notes()).toEqual([expect.stringMatching(/Tu tramo va mal ahora.*2 de 2 trenes.*\+20/s)]);
     await w.tick(feed({ trains: { 28016: { delayMin: 2 }, 28017: {} } }, at('07:50')), at('07:50'));
+    expect(notes()).toHaveLength(1);
+    await w.tick(
+      feed({ trains: { 28016: { delayMin: 2 }, 28017: {} } }, later('07:50')),
+      later('07:50'),
+    );
     expect(notes().at(-1)).toMatch(/vuelve a ir casi con normalidad/);
   });
 
@@ -161,9 +169,14 @@ describe('line watch', () => {
     expect(notes()).toEqual([
       expect.stringMatching(/no envía datos en tiempo real desde las 07:40/),
     ]);
+    const [logged] = await repo.db.select().from(schema.notifications);
+    expect(logged!.detectedAt).toEqual(at('07:40'));
     await w.tick(down(at('07:40')), at('07:47'));
+    await w.tick(down(at('07:40')), at('07:48'));
     expect(notes()).toHaveLength(1);
     await w.tick(feed({ trains: { 28016: {} } }, at('07:50')), at('07:50'));
+    expect(notes()).toHaveLength(1);
+    await w.tick(feed({ trains: { 28016: {} } }, later('07:50')), later('07:50'));
     expect(notes().at(-1)).toMatch(/Vuelvo a recibir/);
   });
 
@@ -173,6 +186,26 @@ describe('line watch', () => {
     await watcher().tick(feed({ alerts: [incident] }, at('07:21')), at('07:21'));
     expect(notes()).toHaveLength(1);
     expect(messages.filter((m) => m.html.startsWith('〰️'))).toHaveLength(1);
+  });
+
+  it('does not confirm an incident when the alerts feed has no freshness timestamp', async () => {
+    const w = watcher();
+    const incident = alert('INC', 'Avería en Gavà.', at('07:20'));
+    const first = feed({ alerts: [incident] }, at('07:20'));
+    first.snapshot!.alertsTimestamp = null;
+    await w.tick(first, at('07:20'));
+    const second = feed({ alerts: [incident] }, at('07:21'));
+    second.snapshot!.alertsTimestamp = null;
+    await w.tick(second, at('07:21'));
+    expect(notes()).toEqual([]);
+    expect(card()!.html).toMatch(/no puedo confirmar las incidencias/);
+    const third = feed({ alerts: [incident] }, at('07:22'));
+    third.snapshot!.alertsTimestamp = at('07:22').getTime() / 1000;
+    await w.tick(third, at('07:22'));
+    const fourth = feed({ alerts: [incident] }, at('07:23'));
+    fourth.snapshot!.alertsTimestamp = at('07:23').getTime() / 1000;
+    await w.tick(fourth, at('07:23'));
+    expect(notes()).toHaveLength(1);
   });
 
   it('sends an incident once per user, even with a usual train on the same section', async () => {
@@ -189,7 +222,12 @@ describe('line watch', () => {
       feed({ trains: { 28015: {} }, alerts: [incident] }, at('07:20')),
       at('07:20'),
     );
+    await watcher().tick(
+      feed({ trains: { 28015: {} }, alerts: [incident] }, later('07:20')),
+      later('07:20'),
+    );
     await watcher().tick(feed({ trains: { 28015: {} } }, at('07:25')), at('07:25'));
+    await watcher().tick(feed({ trains: { 28015: {} } }, later('07:25')), later('07:25'));
     expect(notes().filter((n) => /Incidencia en tu tramo/.test(n))).toHaveLength(1);
     expect(notes().filter((n) => /Ya no aparece/.test(n))).toHaveLength(1);
     // Both cards still show it while it lasts; only the sound warning is deduplicated.
@@ -202,6 +240,8 @@ describe('line watch', () => {
     await watcher().tick(feed({ alerts: [incident] }, saturday), saturday);
     await watcher().tick(feed({ alerts: [incident] }, at('12:00')), at('12:00'));
     expect(messages).toEqual([]);
+    await watcher().tick(feed({ alerts: [incident] }, later('12:00')), later('12:00'));
+    expect(messages).toEqual([]);
 
     await repo.db.delete(schema.trips);
     await repo.addTrip(userId, {
@@ -213,6 +253,8 @@ describe('line watch', () => {
       windows: null,
     });
     await watcher().tick(feed({ alerts: [incident] }, at('12:00')), at('12:00'));
+    expect(messages).toEqual([]);
+    await watcher().tick(feed({ alerts: [incident] }, later('12:00')), later('12:00'));
     expect(messages.map((m) => m.html)).toEqual([expect.stringMatching(/Incidencia en tu tramo/)]);
   });
 });

@@ -298,6 +298,22 @@ export class Repo {
       });
   }
 
+  async recordWatchedDeparture(row: typeof schema.watchedDepartures.$inferInsert) {
+    await this.db.insert(schema.watchedDepartures).values(row).onConflictDoNothing();
+    const [saved] = await this.db
+      .select()
+      .from(schema.watchedDepartures)
+      .where(
+        and(
+          eq(schema.watchedDepartures.userId, row.userId),
+          eq(schema.watchedDepartures.watchedTripId, row.watchedTripId),
+          eq(schema.watchedDepartures.serviceDate, row.serviceDate),
+          eq(schema.watchedDepartures.fromStationId, row.fromStationId),
+        ),
+      );
+    return saved!;
+  }
+
   /** Cards still pinned in a chat, with the chat to unpin them from. */
   async pinnedCards(tripId?: string) {
     return this.db
@@ -326,6 +342,25 @@ export class Repo {
 
   async logNotification(row: typeof schema.notifications.$inferInsert): Promise<void> {
     await this.db.insert(schema.notifications).values(row);
+  }
+
+  async pendingScheduleNotices() {
+    return this.db.select().from(schema.pendingScheduleNotices);
+  }
+
+  async addPendingScheduleNotice(row: typeof schema.pendingScheduleNotices.$inferInsert) {
+    await this.db.insert(schema.pendingScheduleNotices).values(row).onConflictDoNothing();
+  }
+
+  async deletePendingScheduleNotice(tripId: string, changeKey: string) {
+    await this.db
+      .delete(schema.pendingScheduleNotices)
+      .where(
+        and(
+          eq(schema.pendingScheduleNotices.tripId, tripId),
+          eq(schema.pendingScheduleNotices.changeKey, changeKey),
+        ),
+      );
   }
 
   async logQuestion(row: typeof schema.questions.$inferInsert): Promise<void> {

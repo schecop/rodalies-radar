@@ -117,6 +117,46 @@ export const watches = pgTable(
   (t) => [primaryKey({ columns: [t.tripId, t.serviceDate] })],
 );
 
+/** Observations of a watched train passing the user's origin, retained if a one-off trip expires. */
+export const watchedDepartures = pgTable(
+  'watched_departures',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    watchedTripId: text('watched_trip_id').notNull(),
+    serviceDate: text('service_date').notNull(),
+    fromStationId: text('from_station_id').notNull(),
+    observedAt: timestamp('observed_at', { withTimezone: true }).notNull(),
+    scheduledDeparture: timestamp('scheduled_departure', { withTimezone: true }).notNull(),
+    delaySec: integer('delay_sec'),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.watchedTripId, t.serviceDate, t.fromStationId] })],
+);
+
+/** Timetable changes awaiting the next independent daily download. */
+export const pendingScheduleNotices = pgTable(
+  'pending_schedule_notices',
+  {
+    tripId: uuid('trip_id')
+      .notNull()
+      .references(() => trips.id, { onDelete: 'cascade' }),
+    changeKey: text('change_key').notNull(),
+    payload: jsonb('payload').notNull().$type<{
+      line: string;
+      trainNumber: string;
+      fromStationId: string;
+      toStationId: string;
+      departureMin: number;
+      dates: string[];
+      afterId: string | null;
+      effect: { kind: 'no_longer_serves' } | { kind: 'time_changed'; departureShiftSec: number };
+    }>(),
+    detectedAt: timestamp('detected_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.tripId, t.changeKey] })],
+);
+
 /** The last good feed snapshot, so a restart never re-sends warnings. Single row. */
 export const feedState = pgTable('feed_state', {
   id: text('id').primaryKey().default('latest'),

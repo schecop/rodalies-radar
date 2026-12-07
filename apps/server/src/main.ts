@@ -21,7 +21,7 @@ import { TimetableService } from './gtfs.ts';
 import { createHttp } from './http.ts';
 import { Poller } from './poller.ts';
 import { Repo } from './repo.ts';
-import { notifyScheduleChanges } from './schedule-notices.ts';
+import { notifyScheduleChanges, queueScheduleChanges } from './schedule-notices.ts';
 import { startTracing } from './tracing.ts';
 import { Watcher, type FeedView, type Sender } from './watcher.ts';
 
@@ -40,10 +40,13 @@ await runMigrations(db);
 const repo = new Repo(db);
 
 let ready = false;
-const pendingChanges: [ScheduleChange[], Timetable][] = [];
+const pendingChanges: [ScheduleChange[], Timetable, Date][] = [];
+let flushingChanges = false;
 async function flushChanges(): Promise<void> {
+  if (flushingChanges) return;
+  flushingChanges = true;
   for (let next = pendingChanges.shift(); next; next = pendingChanges.shift()) {
-    const [changes, timetable] = next;
+    const [changes, timetable, readAt] = next;
     watcher.timetableChanged();
     try {
       const sent = await notifyScheduleChanges(changes, timetable, {
@@ -51,20 +54,25 @@ async function flushChanges(): Promise<void> {
         sender,
         quiet: QUIET,
         log,
+        readAt,
       });
       log('schedule changes', { changes: changes.length, notified: sent });
     } catch (error) {
       log('schedule change notices failed', { error: String(error) });
+      pendingChanges.unshift(next);
+      break;
     }
   }
+  flushingChanges = false;
 }
 
 const timetables: TimetableService = new TimetableService(config.dataDir + 'gtfs/', {
   network: config.network,
   log: (m) => log(`timetable: ${m}`),
+  onBeforeCommit: (changes, readAt) => queueScheduleChanges(changes, repo, readAt),
   // start() may refresh (file a day old) before the watcher and the bot exist: queue until ready.
   onChanges: (changes, timetable): void => {
-    pendingChanges.push([changes, timetable]);
+    pendingChanges.push([changes, timetable, timetables.fetchedAt]);
     if (ready) void flushChanges();
   },
 });
@@ -76,12 +84,19 @@ log('timetable ready', {
 });
 
 /** What the watcher and the agent see: never a stale snapshot presented as current. */
+let alertsUnknownSince: Date | null = null;
+
 function feedView(now = new Date()): FeedView {
   const snapshot: Snapshot | null = poller.current;
   const fetchedAt = poller.lastOkAt;
+  const feedAt = snapshot?.feedTimestamp ? new Date(snapshot.feedTimestamp * 1000) : null;
+  const alertsAt = snapshot?.alertsTimestamp ? new Date(snapshot.alertsTimestamp * 1000) : null;
   const downSince =
     poller.downSince ??
+    alertsUnknownSince ??
     (fetchedAt && now.getTime() - fetchedAt.getTime() > STALE_MS ? fetchedAt : null) ??
+    (feedAt && now.getTime() - feedAt.getTime() > STALE_MS ? feedAt : null) ??
+    (alertsAt && now.getTime() - alertsAt.getTime() > STALE_MS ? alertsAt : null) ??
     (snapshot ? null : now);
   return { snapshot, fetchedAt, downSince };
 }
@@ -146,6 +161,7 @@ const tracer = trace.getTracer('rodalies-radar.warnings');
 const watcher: Watcher = new Watcher({
   repo,
   timetable: () => timetables.timetable,
+  timetableFetchedAt: () => timetables.fetchedAt,
   network: config.network,
   sender,
   quiet: QUIET,
@@ -168,9 +184,27 @@ const watcher: Watcher = new Watcher({
 const poller: Poller = new Poller(db, {
   network: config.network,
   networkStops: new Set(timetables.timetable.stations.keys()),
-  onPoll: async ({ detectedAt, events, feedAgeSec, fetchMs }) => {
+  onPoll: async ({ snapshot, detectedAt, events, feedAgeSec, fetchMs }) => {
+    if (pendingChanges.length) void flushChanges();
     if (events.length) log('poll', { events: events.length, feedAgeSec, fetchMs });
-    const r = await watcher.tick(feedView(detectedAt), detectedAt, detectedAt);
+    if (snapshot.alertsTimestamp === null) alertsUnknownSince ??= detectedAt;
+    else alertsUnknownSince = null;
+    const r = await watcher.tick(
+      {
+        snapshot,
+        fetchedAt: detectedAt,
+        downSince:
+          alertsUnknownSince ??
+          (feedAgeSec !== null && feedAgeSec > STALE_MS / 1000 && snapshot.feedTimestamp
+            ? new Date(snapshot.feedTimestamp * 1000)
+            : snapshot.alertsTimestamp &&
+                detectedAt.getTime() - snapshot.alertsTimestamp * 1000 > STALE_MS
+              ? new Date(snapshot.alertsTimestamp * 1000)
+              : null),
+      },
+      detectedAt,
+      detectedAt,
+    );
     if (r.cards || r.notifications) log('watch', r);
   },
   onUnavailable: async (error, since) => {
@@ -179,6 +213,8 @@ const poller: Poller = new Poller(db, {
   },
 });
 await poller.restore();
+if (poller.current && poller.current.alertsTimestamp == null)
+  alertsUnknownSince = poller.lastOkAt ?? new Date();
 log('feed state restored', { from: poller.lastOkAt });
 poller.start();
 

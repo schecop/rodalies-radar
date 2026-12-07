@@ -168,6 +168,7 @@ export const EMPTY_WATCH_STATE: WatchState = {
 
 export type Notification =
   | { type: 'cancelled' }
+  | { type: 'restored' }
   | { type: 'delayed'; delayMin: number; previousMin: number | null }
   | { type: 'recovered'; delayMin: number }
   | { type: 'incident'; alert: Alert }
@@ -206,6 +207,10 @@ export function decideNotifications(
       if (!state.cancelledNotified) out.push({ type: 'cancelled' });
       next.cancelledNotified = true;
     } else {
+      if (state.cancelledNotified) {
+        out.push({ type: 'restored' });
+        next.cancelledNotified = false;
+      }
       // Renfe reports whole minutes in practice; round to be safe.
       const delayMin = Math.round(input.train.delaySec / 60);
       const last = state.notifiedDelayMin;

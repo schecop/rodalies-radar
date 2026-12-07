@@ -13,6 +13,7 @@ import {
   lineScope,
   sectionHealth,
   type LineWatchState,
+  type LineNotification,
   activeWatch,
   alertAffectsTrip,
   classifyAlert,
@@ -28,6 +29,7 @@ import {
   type Alert,
   type Commute,
   type Network,
+  type Notification,
   type Snapshot,
   type Timetable,
   type TripScope,
@@ -41,6 +43,7 @@ import {
   renderNotification,
 } from './bot/cards.ts';
 import type { LineWatch, Repo, TrainTrip } from './repo.ts';
+import { confirmChange, type PendingChange } from './confirmation.ts';
 
 type Owner = { telegramId: number; pseudonym: string };
 
@@ -61,12 +64,15 @@ export interface Sender {
 interface StoredLineWatch {
   policy: LineWatchState;
   cardText: string | null;
+  pending?: Record<string, PendingChange>;
 }
 
 interface StoredWatch {
   policy: WatchState;
   cardText: string | null;
   substituteNotified: boolean;
+  pending?: Record<string, PendingChange>;
+  departure?: { observedAt: string; delaySec: number | null } | null;
 }
 
 export interface FeedView {
@@ -77,9 +83,42 @@ export interface FeedView {
   downSince: Date | null;
 }
 
+/** Use a new fetch or failed fetch as a distinct read, never a repeated or stale snapshot. */
+function readSample(feed: FeedView, detectedAt: Date, alerts = false): number | null {
+  if (feed.downSince) return detectedAt.getTime();
+  const timestamp = alerts
+    ? feed.snapshot?.alertsTimestamp === undefined
+      ? feed.snapshot?.feedTimestamp
+      : feed.snapshot.alertsTimestamp
+    : feed.snapshot?.feedTimestamp;
+  if (timestamp == null || !feed.fetchedAt || detectedAt.getTime() - timestamp * 1000 > 180_000)
+    return null;
+  return feed.fetchedAt.getTime();
+}
+
+type WatchNotification = Notification | LineNotification | { type: 'substitute' };
+
+function changeKey(notification: WatchNotification): string {
+  if (notification.type === 'incident')
+    return `incident:${notification.alert.id}:${notification.alert.version}`;
+  if (notification.type === 'incident_resolved') return `incident_resolved:${notification.alertId}`;
+  return notification.type;
+}
+
+function restoreIncident(
+  state: WatchState | LineWatchState,
+  previous: WatchState | LineWatchState,
+  id: string,
+) {
+  if (previous.incidents[id]) state.incidents[id] = previous.incidents[id];
+  else delete state.incidents[id];
+}
+
 export interface WatcherDeps {
   repo: Repo;
   timetable: () => Timetable;
+  /** Time of the last independent static timetable download, when available. */
+  timetableFetchedAt?: () => Date | null;
   network: Network;
   sender: Sender;
   /** Notifications without sound (night testing); cards are always silent. */
@@ -248,7 +287,7 @@ export class Watcher {
 
     const [train] = withLive(
       [watch.train.departure],
-      feed.snapshot,
+      feed.downSince ? null : feed.snapshot,
       now,
       feed.downSince?.getTime() ?? null,
     );
@@ -256,7 +295,7 @@ export class Watcher {
       nextTrains(tt, trip.fromStationId, trip.toStationId, new Date(train!.departsAt + 60_000), {
         limit: 2,
       }),
-      feed.snapshot,
+      feed.downSince ? null : feed.snapshot,
       now,
       feed.downSince?.getTime() ?? null,
     );
@@ -264,26 +303,43 @@ export class Watcher {
     // Alerts on the commuter's line and section: live ones notify, planned ones go on the card.
     const scope = this.scope(trip.fromStationId, trip.toStationId);
     const stations = [...tt.stations.values()];
-    const relevant: Alert[] = feed.snapshot
-      ? [...feed.snapshot.alerts.values()].filter((a) =>
-          alertAffectsTrip(
-            a,
-            { lines: [train!.trip.line], section: scope.section },
-            stations,
-            this.deps.network,
-          ),
-        )
-      : [];
+    const relevant: Alert[] =
+      feed.snapshot && !feed.downSince
+        ? [...feed.snapshot.alerts.values()].filter((a) =>
+            alertAffectsTrip(
+              a,
+              { lines: [train!.trip.line], section: scope.section },
+              stations,
+              this.deps.network,
+            ),
+          )
+        : [];
     const nowSec = now.getTime() / 1000;
     const liveIncidents = relevant.filter((a) => classifyAlert(a, nowSec) === 'live');
     const plannedNotices = relevant.filter((a) => classifyAlert(a, nowSec) === 'planned');
 
     const row = await this.deps.repo.getWatch(trip.id, watch.date);
-    const stored: StoredWatch = (row?.state as StoredWatch | undefined) ?? {
+    let stored: StoredWatch = (row?.state as StoredWatch | undefined) ?? {
       policy: EMPTY_WATCH_STATE,
       cardText: null,
       substituteNotified: false,
     };
+    if (row?.watchedTripId && row.watchedTripId !== train!.trip.tripId) {
+      stored = {
+        ...stored,
+        policy: {
+          ...stored.policy,
+          notifiedDelayMin: null,
+          cancelledNotified: false,
+          noDataNotified: false,
+        },
+        pending: Object.fromEntries(
+          Object.entries(stored.pending ?? {}).filter(([key]) => key.startsWith('incident')),
+        ),
+        substituteNotified: false,
+        departure: null,
+      };
+    }
 
     const fromName = tt.stations.get(trip.fromStationId)?.name ?? trip.fromStationId;
     const toName = tt.stations.get(trip.toStationId)?.name ?? trip.toStationId;
@@ -293,6 +349,8 @@ export class Watcher {
       usualTime: formatMinutes(trip.departureMin),
     };
     const substitute = watch.train.match === 'nearest' ? usual : null;
+
+    let departure = stored.departure ?? null;
 
     // Notifications. With the feed down we know nothing about the train: treat it as "no data".
     const live = train!.live;
@@ -307,15 +365,188 @@ export class Watcher {
               : null,
         minutesToDeparture: (train!.departsAt - now.getTime()) / 60_000,
         // Feed down: incidents unknown, so nothing is reported as resolved.
-        incidents: feed.snapshot && !feed.downSince ? liveIncidents : null,
+        incidents:
+          feed.snapshot && !feed.downSince && feed.snapshot.alertsTimestamp !== null
+            ? liveIncidents
+            : null,
       },
       this.deps.policy ?? DEFAULT_WARNING_POLICY,
     );
-    const toSend: Parameters<typeof renderNotification>[0]['n'][] = [...decision.notifications];
+    const pending: Record<string, PendingChange> = {};
+    let hasUnconfirmed = false;
+    const sample = readSample(feed, detectedAt);
+    const candidates: Parameters<typeof renderNotification>[0]['n'][] = [...decision.notifications];
     let substituteNotified = stored.substituteNotified;
     if (substitute && !substituteNotified) {
-      toSend.unshift({ type: 'substitute' });
-      substituteNotified = true;
+      candidates.unshift({ type: 'substitute' });
+    }
+
+    const toSend: { notification: (typeof candidates)[number]; detectedAt: Date }[] = [];
+    for (const n of candidates) {
+      const key = n.type === 'substitute' ? `substitute:${train!.trip.tripId}` : changeKey(n);
+      const candidateSample =
+        n.type === 'substitute'
+          ? (this.deps.timetableFetchedAt?.()?.getTime() ?? null)
+          : n.type === 'incident' || n.type === 'incident_resolved'
+            ? readSample(feed, detectedAt, true)
+            : sample;
+      const firstSeen = confirmChange(
+        key,
+        candidateSample,
+        detectedAt,
+        stored.pending ?? {},
+        pending,
+      );
+      if (firstSeen) {
+        const previousValue = stored.pending?.[key]?.value;
+        const confirmed =
+          n.type === 'delayed' && previousValue !== undefined
+            ? { ...n, delayMin: Math.min(n.delayMin, previousValue) }
+            : n;
+        if (confirmed.type === 'delayed') decision.state.notifiedDelayMin = confirmed.delayMin;
+        toSend.push({ notification: confirmed, detectedAt: firstSeen });
+        if (n.type === 'substitute') substituteNotified = true;
+      } else {
+        hasUnconfirmed = true;
+        if (n.type === 'delayed' && pending[key] && pending[key].value === undefined)
+          pending[key].value = n.delayMin;
+        switch (n.type) {
+          case 'delayed':
+          case 'recovered':
+            decision.state.notifiedDelayMin = stored.policy.notifiedDelayMin;
+            break;
+          case 'cancelled':
+          case 'restored':
+            decision.state.cancelledNotified = stored.policy.cancelledNotified;
+            break;
+          case 'no_data':
+            decision.state.noDataNotified = stored.policy.noDataNotified;
+            break;
+          case 'incident':
+            restoreIncident(decision.state, stored.policy, n.alert.id);
+            break;
+          case 'incident_resolved':
+            restoreIncident(decision.state, stored.policy, n.alertId);
+            break;
+        }
+      }
+    }
+    // A single reappearance must not clear the no-data latch and cause a duplicate warning if
+    // the train vanishes again on the next poll.
+    if (stored.policy.noDataNotified && !decision.state.noDataNotified) {
+      const restored = confirmChange(
+        'data_restored',
+        sample,
+        detectedAt,
+        stored.pending ?? {},
+        pending,
+      );
+      if (!restored) {
+        decision.state.noDataNotified = true;
+        hasUnconfirmed = true;
+      }
+    }
+
+    let cardMessageId = row?.cardMessageId ?? null;
+    let pinned = row?.pinned ?? false;
+    let sentNotifications = 0;
+    for (const { notification: n, detectedAt: firstSeen } of toSend) {
+      if (await this.alreadyTold(trip.userId, n, now)) continue;
+      const text = renderNotification({ n, train: train!, fromName, toName, next, usual });
+      await this.deps.sender.send(trip.telegramId, text, { silent: this.deps.quiet ?? false });
+      sentNotifications++;
+      const sentAt = new Date();
+      await this.deps.repo.logNotification({
+        userId: trip.userId,
+        tripId: trip.id,
+        type: n.type,
+        alertId:
+          n.type === 'incident' ? n.alert.id : n.type === 'incident_resolved' ? n.alertId : null,
+        trainNumber: train!.trip.trainNumber,
+        detectedAt: firstSeen,
+        feedTimestamp: feed.snapshot?.feedTimestamp ?? null,
+        sentAt,
+      });
+      this.deps.onNotified?.({
+        pseudonym: trip.pseudonym,
+        type: n.type,
+        detectedAt: firstSeen,
+        sentAt,
+        line: train!.trip.line,
+      });
+      this.log('notified', {
+        pseudonym: trip.pseudonym,
+        type: n.type,
+        latencyMs: sentAt.getTime() - firstSeen.getTime(),
+      });
+    }
+
+    // Persist delivered warnings before the optional observation and card updates, so a failed
+    // card update does not repeat those warnings on the next poll.
+    if (sentNotifications > 0) {
+      await this.deps.repo.saveWatch({
+        tripId: trip.id,
+        serviceDate: watch.date,
+        watchedTripId: train!.trip.tripId,
+        state: {
+          policy: decision.state,
+          cardText: stored.cardText,
+          substituteNotified,
+          pending,
+          departure,
+        },
+        cardMessageId,
+        pinned,
+      });
+    }
+
+    // Keep this additional write after warning delivery, before updating the card.
+    const stops = train!.trip.stops;
+    const originIndex = stops.findIndex((stop) => stop.stopId === trip.fromStationId);
+    const nextIndex = status?.nextStopId
+      ? stops.findIndex((stop) => stop.stopId === status.nextStopId)
+      : -1;
+    if (
+      !departure &&
+      !feed.downSince &&
+      feed.snapshot &&
+      status &&
+      !status.cancelled &&
+      originIndex >= 0 &&
+      nextIndex > originIndex &&
+      feed.snapshot.feedTimestamp !== null &&
+      feed.snapshot.feedTimestamp * 1000 >= train!.departsAt &&
+      now.getTime() - feed.snapshot.feedTimestamp * 1000 <= 3 * 60_000 &&
+      now.getTime() >= train!.expectedDeparture
+    ) {
+      const observedAt = new Date(feed.snapshot.feedTimestamp * 1000);
+      const confirmed = confirmChange(
+        `departure:${train!.trip.tripId}`,
+        sample,
+        detectedAt,
+        stored.pending ?? {},
+        pending,
+      );
+      if (!confirmed) hasUnconfirmed = true;
+      if (confirmed) {
+        try {
+          const saved = await this.deps.repo.recordWatchedDeparture({
+            userId: trip.userId,
+            watchedTripId: train!.trip.tripId,
+            serviceDate: watch.date,
+            fromStationId: trip.fromStationId,
+            observedAt,
+            scheduledDeparture: new Date(train!.departsAt),
+            delaySec: status.delaySec,
+          });
+          departure = { observedAt: saved.observedAt.toISOString(), delaySec: saved.delaySec };
+        } catch (error) {
+          const previous = stored.pending?.[`departure:${train!.trip.tripId}`];
+          if (previous) pending[`departure:${train!.trip.tripId}`] = previous;
+          hasUnconfirmed = true;
+          this.log('departure observation failed', { trip: trip.id, error: String(error) });
+        }
+      }
     }
 
     // Card: send once (silent), then edit only when the text changes.
@@ -327,16 +558,17 @@ export class Watcher {
       liveIncidents,
       plannedNotices,
       next,
+      departure,
+      pending: hasUnconfirmed,
+      alertsUnavailable: !feed.downSince && feed.snapshot?.alertsTimestamp === null,
       feed: feed.downSince
         ? { downSince: feed.downSince }
         : { timestamp: feed.snapshot?.feedTimestamp ?? null, fetchedAt: feed.fetchedAt ?? now },
       now,
     });
-    let cardMessageId = row?.cardMessageId ?? null;
     let cardSent = false;
     // Compare without the "updated at" line, so the card is edited only when something changed.
     const meaningful = (s: string | null) => s?.replace(/\n<i>Actualizado.*<\/i>$/, '') ?? null;
-    let pinned = row?.pinned ?? false;
     if (cardMessageId === null) {
       ({ id: cardMessageId, pinned } = await this.sendCard(trip.telegramId, html, null));
       cardSent = true;
@@ -350,40 +582,12 @@ export class Watcher {
       }
     }
 
-    for (const n of toSend) {
-      if (await this.alreadyTold(trip.userId, n, now)) continue;
-      const text = renderNotification({ n, train: train!, fromName, toName, next, usual });
-      await this.deps.sender.send(trip.telegramId, text, { silent: this.deps.quiet ?? false });
-      const sentAt = new Date();
-      await this.deps.repo.logNotification({
-        userId: trip.userId,
-        tripId: trip.id,
-        type: n.type,
-        alertId:
-          n.type === 'incident' ? n.alert.id : n.type === 'incident_resolved' ? n.alertId : null,
-        trainNumber: train!.trip.trainNumber,
-        detectedAt,
-        feedTimestamp: feed.snapshot?.feedTimestamp ?? null,
-        sentAt,
-      });
-      this.deps.onNotified?.({
-        pseudonym: trip.pseudonym,
-        type: n.type,
-        detectedAt,
-        sentAt,
-        line: train!.trip.line,
-      });
-      this.log('notified', {
-        pseudonym: trip.pseudonym,
-        type: n.type,
-        latencyMs: sentAt.getTime() - detectedAt.getTime(),
-      });
-    }
-
     const next_: StoredWatch = {
       policy: decision.state,
       cardText: cardSent ? html : stored.cardText,
       substituteNotified,
+      pending,
+      departure,
     };
     await this.deps.repo.saveWatch({
       tripId: trip.id,
@@ -457,11 +661,50 @@ export class Watcher {
       cardText: null,
     };
     const decision = decideLineNotifications(stored.policy, {
-      incidents: snapshot ? liveIncidents : null,
+      incidents: snapshot && snapshot.alertsTimestamp !== null ? liveIncidents : null,
       health,
       feedDownSince: downSince,
       now: now.getTime(),
     });
+    const pending: Record<string, PendingChange> = {};
+    let hasUnconfirmed = false;
+    const sample = readSample(feed, detectedAt);
+    const toSend: { notification: LineNotification; detectedAt: Date }[] = [];
+    for (const n of decision.notifications) {
+      const observedAt = n.type === 'feed_down' ? new Date(n.since) : detectedAt;
+      const candidateSample =
+        n.type === 'incident' || n.type === 'incident_resolved'
+          ? readSample(feed, detectedAt, true)
+          : sample;
+      const firstSeen = confirmChange(
+        changeKey(n),
+        candidateSample,
+        observedAt,
+        stored.pending ?? {},
+        pending,
+      );
+      if (firstSeen) {
+        toSend.push({ notification: n, detectedAt: firstSeen });
+      } else {
+        hasUnconfirmed = true;
+        switch (n.type) {
+          case 'incident':
+            restoreIncident(decision.state, stored.policy, n.alert.id);
+            break;
+          case 'incident_resolved':
+            restoreIncident(decision.state, stored.policy, n.alertId);
+            break;
+          case 'disrupted':
+          case 'disruption_over':
+            decision.state.disrupted = stored.policy.disrupted;
+            break;
+          case 'feed_down':
+          case 'feed_back':
+            decision.state.feedDownNotified = stored.policy.feedDownNotified;
+            break;
+        }
+      }
+    }
 
     const section = {
       lines: scope.lines,
@@ -480,6 +723,8 @@ export class Watcher {
         liveIncidents,
         plannedNotices,
         health,
+        pending: hasUnconfirmed,
+        alertsUnavailable: snapshot?.alertsTimestamp === null,
         there: there.slice(0, 3),
         back: back.slice(0, 3),
         feed: feed.downSince
@@ -507,7 +752,7 @@ export class Watcher {
     }
 
     let sent = 0;
-    for (const n of decision.notifications) {
+    for (const { notification: n, detectedAt: firstSeen } of toSend) {
       if (await this.alreadyTold(watch.userId, n, now)) continue;
       const text = renderLineNotification({ n, ...section, there, back });
       await this.deps.sender.send(watch.telegramId, text, { silent: this.deps.quiet ?? false });
@@ -520,25 +765,25 @@ export class Watcher {
         alertId:
           n.type === 'incident' ? n.alert.id : n.type === 'incident_resolved' ? n.alertId : null,
         trainNumber: null,
-        detectedAt,
+        detectedAt: firstSeen,
         feedTimestamp: feed.snapshot?.feedTimestamp ?? null,
         sentAt,
       });
       this.deps.onNotified?.({
         pseudonym: watch.pseudonym,
         type: `line.${n.type}`,
-        detectedAt,
+        detectedAt: firstSeen,
         sentAt,
         line: scope.lines.join('/'),
       });
       this.log('notified', {
         pseudonym: watch.pseudonym,
         type: `line.${n.type}`,
-        latencyMs: sentAt.getTime() - detectedAt.getTime(),
+        latencyMs: sentAt.getTime() - firstSeen.getTime(),
       });
     }
 
-    const next: StoredLineWatch = { policy: decision.state, cardText };
+    const next: StoredLineWatch = { policy: decision.state, cardText, pending };
     await this.deps.repo.saveWatch({
       tripId: watch.id,
       serviceDate: key,

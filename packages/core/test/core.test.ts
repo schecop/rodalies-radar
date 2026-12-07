@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildSnapshot,
   decodeFeed,
+  deserializeSnapshot,
   diffSnapshots,
   fetchFeed,
   FeedUnavailableError,
@@ -11,6 +12,7 @@ import {
   normalizeAlerts,
   normalizeTrains,
   RODALIES,
+  serializeSnapshot,
   parseRouteId,
   parseTripId,
   type Alert,
@@ -78,6 +80,15 @@ describe('recorded feeds', () => {
 
   it('a snapshot compared with itself produces no events', () => {
     expect(diffSnapshots(snapshot, snapshot)).toEqual([]);
+  });
+
+  it('retains the alerts feed timestamp and reads older stored snapshots', () => {
+    expect(snapshot.alertsTimestamp).toBe(fixture('alerts').header.timestamp);
+    expect(deserializeSnapshot(serializeSnapshot(snapshot)).alertsTimestamp).toBe(
+      snapshot.alertsTimestamp,
+    );
+    const old = { feedTimestamp: snapshot.feedTimestamp, alerts: [], trains: [] };
+    expect(deserializeSnapshot(old).alertsTimestamp).toBeUndefined();
   });
 });
 

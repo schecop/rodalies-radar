@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { Unzip, UnzipInflate } from 'fflate';
@@ -142,8 +142,10 @@ export function msUntilNextRefresh(now: Date): number {
 export interface TimetableServiceOptions {
   network: Network;
   fetchImpl?: typeof fetch;
-  /** Called after a refresh brings a different file, with the schedule changes from today on. */
+  /** Called after each successful download, with any schedule changes from today on. */
   onChanges?: (changes: ScheduleChange[], timetable: Timetable) => Promise<void> | void;
+  /** Persist change candidates before the current file is replaced. */
+  onBeforeCommit?: (changes: ScheduleChange[], readAt: Date) => Promise<void> | void;
   log?: (message: string) => void;
   /** Load in a worker thread (default). Tests turn it off. */
   inWorker?: boolean;
@@ -201,6 +203,10 @@ export class TimetableService {
       if (current && sha(current) === sha(bytes)) {
         this.log('refresh: same file as before');
         this.lastError = null;
+        this.fetchedAt = new Date();
+        await utimes(this.path, this.fetchedAt, this.fetchedAt);
+        // A successful new download can confirm changes detected by an earlier download.
+        await this.options.onChanges?.([], this.timetable);
         return [];
       }
       const next = join(this.dir, 'fomento_transit.next.zip');
@@ -209,10 +215,18 @@ export class TimetableService {
       const changes = diffTimetables(this.timetable, timetable, {
         fromDate: madridClock(new Date()).date,
       });
-      if (current) await rename(this.path, join(this.dir, 'fomento_transit.prev.zip'));
-      await rename(next, this.path);
+      const readAt = new Date();
+      await this.options.onBeforeCommit?.(changes, readAt);
+      const previous = join(this.dir, 'fomento_transit.prev.zip');
+      if (current) await rename(this.path, previous);
+      try {
+        await rename(next, this.path);
+      } catch (error) {
+        if (current) await rename(previous, this.path);
+        throw error;
+      }
       this.timetable = timetable;
-      this.fetchedAt = new Date();
+      this.fetchedAt = readAt;
       this.lastError = null;
       this.log(
         `refresh: new file, ${timetable.schedules.size} schedules until ${timetable.lastServiceDate}, ${changes.length} schedule changes`,

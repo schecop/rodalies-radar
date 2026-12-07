@@ -53,19 +53,106 @@ describe('schedule change notices', () => {
     };
     // Fri 4, Sat 5 (not a commuting day) and Mon 7.
     const changes = [change(later, ['20261204', '20261205', '20261207'])];
-    expect(await notifyScheduleChanges(changes, timetable, { repo, sender })).toBe(1);
+    const updated = { ...timetable, schedules: new Map(timetable.schedules) };
+    updated.schedules.delete(r2s28015.id);
+    updated.schedules.set(later.id, later);
+    const first = () => new Date('2026-12-04T05:15:00+01:00');
+    const next = () => new Date('2026-12-04T05:16:00+01:00');
+    expect(await notifyScheduleChanges(changes, updated, { repo, sender, now: first })).toBe(0);
+    expect(sent).toHaveLength(0);
+    expect(await notifyScheduleChanges([], updated, { repo, sender, now: first })).toBe(0);
+    expect(
+      await notifyScheduleChanges([], updated, { repo, sender, now: next, readAt: first() }),
+    ).toBe(0);
+    expect(await notifyScheduleChanges([], updated, { repo, sender, now: next })).toBe(1);
     expect(sent[0]!.html).toBe(
       '📅 <b>Cambio de horario de Renfe:</b> tu R2S 28015 de las 07:32 (Castelldefels → Barcelona-Sants) saldrá a las <b>07:40</b> (8 min más tarde) el vie 4 dic y lun 7 dic.\n<i>Según el horario publicado; puede volver a cambiar.</i>',
     );
     // The same refresh seen again (restart): nothing new.
-    expect(await notifyScheduleChanges(changes, timetable, { repo, sender })).toBe(0);
+    expect(await notifyScheduleChanges(changes, updated, { repo, sender, now: next })).toBe(0);
     const [n] = await repo.db.select().from(schema.notifications);
     expect(n).toMatchObject({ type: 'schedule_change', trainNumber: '28015' });
   });
 
+  it('discards a timetable change that is not present in the next download', async () => {
+    const later: Schedule = {
+      ...r2s28015,
+      id: 'later',
+      stops: r2s28015.stops.map((s) => ({ ...s, departure: s.departure + 480 })),
+    };
+    await notifyScheduleChanges([change(later, ['20261207'])], timetable, {
+      repo,
+      sender,
+      now: () => new Date('2026-12-07T05:15:00+01:00'),
+    });
+    await notifyScheduleChanges([], timetable, {
+      repo,
+      sender,
+      now: () => new Date('2026-12-07T05:16:00+01:00'),
+    });
+    expect(sent).toEqual([]);
+    expect(await repo.pendingScheduleNotices()).toEqual([]);
+  });
+
+  it('does not announce a return to the saved time after an unconfirmed change', async () => {
+    const later: Schedule = {
+      ...r2s28015,
+      id: 'later',
+      stops: r2s28015.stops.map((s) => ({ ...s, departure: s.departure + 480 })),
+    };
+    await notifyScheduleChanges([change(later, ['20261207'])], timetable, {
+      repo,
+      sender,
+      now: () => new Date('2026-12-04T05:15:00+01:00'),
+    });
+    const reverted = { ...change(r2s28015, ['20261207']), before: later };
+    await notifyScheduleChanges([reverted], timetable, {
+      repo,
+      sender,
+      now: () => new Date('2026-12-05T05:15:00+01:00'),
+    });
+    expect(sent).toEqual([]);
+    expect(await repo.pendingScheduleNotices()).toEqual([]);
+  });
+
+  it('omits dates that passed while waiting for the next daily download', async () => {
+    const later: Schedule = {
+      ...r2s28015,
+      id: 'later',
+      stops: r2s28015.stops.map((s) => ({ ...s, departure: s.departure + 480 })),
+    };
+    const updated = { ...timetable, schedules: new Map(timetable.schedules) };
+    updated.schedules.delete(r2s28015.id);
+    updated.schedules.set(later.id, later);
+    await notifyScheduleChanges([change(later, ['20261204', '20261207'])], updated, {
+      repo,
+      sender,
+      now: () => new Date('2026-12-04T05:15:00+01:00'),
+    });
+    await notifyScheduleChanges([], updated, {
+      repo,
+      sender,
+      now: () => new Date('2026-12-05T05:15:00+01:00'),
+    });
+    expect(sent[0]!.html).toContain('lun 7 dic');
+    expect(sent[0]!.html).not.toContain('vie 4 dic');
+  });
+
   it('says when it stops serving their section, with the nearest train that day', async () => {
     const fromGava: Schedule = { ...r2s28015, id: 'gava', stops: r2s28015.stops.slice(1) };
-    await notifyScheduleChanges([change(fromGava, ['20261207'])], timetable, { repo, sender });
+    const updated = { ...timetable, schedules: new Map(timetable.schedules) };
+    updated.schedules.delete(r2s28015.id);
+    updated.schedules.set(fromGava.id, fromGava);
+    await notifyScheduleChanges([change(fromGava, ['20261207'])], updated, {
+      repo,
+      sender,
+      now: () => new Date('2026-12-07T05:15:00+01:00'),
+    });
+    await notifyScheduleChanges([], updated, {
+      repo,
+      sender,
+      now: () => new Date('2026-12-07T05:16:00+01:00'),
+    });
     expect(sent[0]!.html).toMatch(
       /tu R2S 28015 de las 07:32 \(Castelldefels → Barcelona-Sants\) no hará tu trayecto el lun 7 dic\./,
     );
