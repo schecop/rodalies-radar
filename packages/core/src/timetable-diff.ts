@@ -32,6 +32,30 @@ function byDate(tt: Timetable, from: string, to: string): Map<string, Map<string
   return out;
 }
 
+/** `schedule` runs that date in `day` under another line with the same stops and times. */
+function relabelled(schedule: Schedule, day: Map<string, Schedule>): boolean {
+  for (const other of day.values())
+    if (
+      other.trainNumber === schedule.trainNumber &&
+      other.line !== schedule.line &&
+      sameStops(other, schedule)
+    )
+      return true;
+  return false;
+}
+
+function sameStops(a: Schedule, b: Schedule): boolean {
+  return (
+    a.stops.length === b.stops.length &&
+    a.stops.every(
+      (s, i) =>
+        s.stopId === b.stops[i]!.stopId &&
+        s.arrival === b.stops[i]!.arrival &&
+        s.departure === b.stops[i]!.departure,
+    )
+  );
+}
+
 export function diffTimetables(
   prev: Timetable,
   next: Timetable,
@@ -52,6 +76,9 @@ export function diffTimetables(
       const old = b.get(key) ?? null;
       const now = a.get(key) ?? null;
       if (old?.id === now?.id) continue;
+      // The same train, stops and times under another line label (R2S → R2, F37): not a change.
+      if (!now && old && relabelled(old, a)) continue;
+      if (!old && now && relabelled(now, b)) continue;
       const group = `${key}|${old?.id ?? '-'}|${now?.id ?? '-'}`;
       let change = grouped.get(group);
       if (!change) {

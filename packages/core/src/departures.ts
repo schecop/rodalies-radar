@@ -83,13 +83,20 @@ export interface NextTrainsOptions {
 /**
  * The lines a rider means by a line name. Riders say "R2" for the R2, R2 Nord and R2 Sud, and
  * Renfe's timetable has no plain "R2" trips at all at some stations (F23): a name also covers
- * the lines that are that name plus one letter ("R2" → R2N, R2S), never "R1" → R11.
+ * the lines that are that name plus one letter ("R2" → R2N, R2S), never "R1" → R11. A variant
+ * missing from the timetable covers its base line ("R2S" → R2, F37).
  */
 export function lineFamily(line: string, known: Iterable<string>): string[] {
   const wanted = line.trim().toUpperCase().replace(/\s+/g, '');
   const out = new Set<string>([wanted]);
-  for (const k of known)
+  const all = new Set(known);
+  for (const k of all)
     if (k.length === wanted.length + 1 && k.startsWith(wanted) && /[A-Z]$/.test(k)) out.add(k);
+  // A variant the timetable no longer has, "R2S" → R2: Renfe relabelled the R2 Sud and most R2
+  // Nord trains as R2 in the 9 Dec 2026 file (F37). Only when the variant is gone, so "R2N"
+  // keeps meaning R2 Nord while Renfe publishes it.
+  const base = wanted.slice(0, -1);
+  if (!all.has(wanted) && /\d[A-Z]$/.test(wanted) && all.has(base)) out.add(base);
   return [...out].sort((a, b) => (a === wanted ? -1 : b === wanted ? 1 : a.localeCompare(b)));
 }
 

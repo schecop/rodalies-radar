@@ -3,14 +3,12 @@ import {
   changeForTrip,
   createTimetableBuilder,
   diffTimetables,
+  usualTrainOn,
   type Timetable,
 } from '../src/index.ts';
 
 // Train 25484 (R2S) runs Castelldefels → Gavà → Sants on 4, 5 and 6 Dec. In the new file, works
 // make it start at Gavà on the 5th and 6th; train 25490 appears on the 6th; 7 Dec is new data.
-const ROUTES = `route_id,route_short_name,route_long_name,route_type,route_color,route_text_color
-51T0007R2S,R2S,x,2,x,x
-`;
 const CALENDAR = `service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date
 5137V,0,0,0,0,1,0,0,20261204,20261204
 5138S,0,0,0,0,0,1,0,20261205,20261205
@@ -33,14 +31,16 @@ const fromGava = (svc: string) =>
     '\n',
   );
 
-function build(services: string[], stopTimes: string): Timetable {
+function build(services: string[], stopTimes: string, route = '51T0007R2S,R2S,x,2,x,x'): Timetable {
   const b = createTimetableBuilder();
-  b.routes(ROUTES);
+  b.routes(`route_id,route_short_name,route_long_name,route_type,route_color,route_text_color
+${route}
+`);
   b.calendar(CALENDAR);
   b.stops(STOPS);
   b.trips(
     'route_id,service_id,trip_id\n' +
-      services.map((t) => `51T0007R2S,${t.slice(0, 5)},${t}`).join('\n'),
+      services.map((t) => `${route.split(',')[0]},${t.slice(0, 5)},${t}`).join('\n'),
   );
   b.stopTimeLine('trip_id,arrival_time,departure_time,stop_id,stop_sequence');
   for (const line of stopTimes.split('\n')) b.stopTimeLine(line);
@@ -88,5 +88,48 @@ describe('daily timetable comparison', () => {
 
   it('reports no changes between identical files', () => {
     expect(diffTimetables(today, today, { fromDate: '20261204' })).toEqual([]);
+  });
+
+  it('a train that only changes line label (R2S → R2) is not a change; a moved one still is (F37)', () => {
+    const relabel = (tt: string) => tt.replaceAll('R2S', 'R2');
+    const asR2 = (services: string[], stopTimes: string) =>
+      build(services.map(relabel), relabel(stopTimes), '51T0013R2,R2,x,2,x,x');
+    const svc = ['5137V25484R2S', '5138S25484R2S', '5139D25484R2S'];
+    const same = asR2(svc, [normal('5137V'), normal('5138S'), normal('5139D')].join('\n'));
+    expect(diffTimetables(yesterday, same, { fromDate: '20261204' })).toEqual([]);
+    const moved = asR2(svc, [normal('5137V'), fromGava('5138S'), normal('5139D')].join('\n'));
+    expect(
+      diffTimetables(yesterday, moved, { fromDate: '20261204' }).map((c) => [
+        c.kind,
+        c.line,
+        c.dates,
+      ]),
+    ).toEqual([
+      ['added', 'R2', ['20261205']],
+      ['removed', 'R2S', ['20261205']],
+    ]);
+  });
+
+  it('the saved R2S train relabelled as R2 is still the usual train, not a substitute (F37)', () => {
+    const relabel = (tt: string) => tt.replaceAll('R2S', 'R2');
+    const svc = ['5137V25484R2S', '5138S25484R2S', '5139D25484R2S'];
+    const asR2 = build(
+      svc.map(relabel),
+      relabel([normal('5137V'), normal('5138S'), normal('5139D')].join('\n')),
+      '51T0013R2,R2,x,2,x,x',
+    );
+    const commute = {
+      fromStationId: '71705',
+      toStationId: '71801',
+      line: 'R2S',
+      trainNumber: '25484',
+      departureMin: 9 * 60 + 25,
+      weekdays: 127,
+      watchBeforeMin: 60,
+    };
+    expect(usualTrainOn(asR2, commute, '20261204')).toMatchObject({
+      match: 'usual',
+      departure: { trip: { line: 'R2', trainNumber: '25484' } },
+    });
   });
 });

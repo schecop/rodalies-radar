@@ -71,9 +71,13 @@ export function usualTrainOn(
     new Date(usualAt - window * 1000),
     { limit: 50, horizonSec: 2 * window },
   ).filter((d) => d.trip.serviceDate === date);
-  const usual = candidates.find(
-    (d) => d.trip.trainNumber === commute.trainNumber && d.trip.line === commute.line,
-  );
+  // Same line first: a number can run under two labels on one day (R4 and RL4). Then the same
+  // number under another label, still on this section at about this time: Renfe relabelled
+  // R2S trains as R2 (F37), and that is still the rider's train, not a substitute.
+  const usual =
+    candidates.find(
+      (d) => d.trip.trainNumber === commute.trainNumber && d.trip.line === commute.line,
+    ) ?? candidates.find((d) => d.trip.trainNumber === commute.trainNumber);
   if (usual) return { departure: usual, match: 'usual' };
   const nearest = candidates.sort(
     (a, b) => Math.abs(a.departsAt - usualAt) - Math.abs(b.departsAt - usualAt),

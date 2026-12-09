@@ -357,6 +357,10 @@ describe('agent tools', () => {
     });
     // "R1" is not "R11": only one extra letter counts.
     expect(lineFamily('R1', ['R1', 'R11', 'R2S'])).toEqual(['R1']);
+    // F37: a variant Renfe no longer publishes means its base line; one it still does, itself.
+    expect(lineFamily('R2S', ['R2', 'R2N'])).toEqual(['R2S', 'R2']);
+    expect(lineFamily('R2N', ['R2', 'R2N'])).toEqual(['R2N']);
+    expect(lineFamily('R11', ['R1'])).toEqual(['R11']);
   });
 
   it('F26: plan_journey at night gives the first journey of the next service day', () => {

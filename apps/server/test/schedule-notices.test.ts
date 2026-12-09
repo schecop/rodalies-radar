@@ -18,6 +18,25 @@ const change = (after: Schedule | null, dates: string[]): ScheduleChange => ({
   after,
 });
 
+/** The test timetable with `next` in place of `old`, its station index included. */
+function replaced(old: Schedule, next: Schedule) {
+  const schedules = new Map(timetable.schedules);
+  schedules.delete(old.id);
+  schedules.set(next.id, next);
+  const callsByStation = new Map<string, { schedule: Schedule; index: number }[]>();
+  for (const [station, calls] of timetable.callsByStation)
+    callsByStation.set(
+      station,
+      calls.filter((c) => c.schedule.id !== old.id),
+    );
+  next.stops.forEach((stop, index) => {
+    const calls = callsByStation.get(stop.stopId) ?? [];
+    calls.push({ schedule: next, index });
+    callsByStation.set(stop.stopId, calls);
+  });
+  return { ...timetable, schedules, callsByStation };
+}
+
 describe('schedule change notices', () => {
   let repo: Repo;
   let sent: { chat: number; html: string; silent: boolean }[];
@@ -140,9 +159,7 @@ describe('schedule change notices', () => {
 
   it('says when it stops serving their section, with the nearest train that day', async () => {
     const fromGava: Schedule = { ...r2s28015, id: 'gava', stops: r2s28015.stops.slice(1) };
-    const updated = { ...timetable, schedules: new Map(timetable.schedules) };
-    updated.schedules.delete(r2s28015.id);
-    updated.schedules.set(fromGava.id, fromGava);
+    const updated = replaced(r2s28015, fromGava);
     await notifyScheduleChanges([change(fromGava, ['20261207'])], updated, {
       repo,
       sender,
@@ -156,8 +173,25 @@ describe('schedule change notices', () => {
     expect(sent[0]!.html).toMatch(
       /tu R2S 28015 de las 07:32 \(Castelldefels → Barcelona-Sants\) no hará tu trayecto el lun 7 dic\./,
     );
-    // The test timetable itself still has 28015, so usualTrainOn finds it: no alternative line.
     expect(sent[0]!.html).toMatch(/Ese día vigilaré el tren más cercano/);
+  });
+
+  it('a train Renfe only relabels (R2S → R2) is still theirs: no notice (F37)', async () => {
+    const asR2: Schedule = { ...r2s28015, id: 'as-r2', line: 'R2' };
+    const updated = replaced(r2s28015, asR2);
+    // Even a candidate queued before the fix, from the per-line comparison, is discarded.
+    await notifyScheduleChanges([change(null, ['20261207'])], updated, {
+      repo,
+      sender,
+      now: () => new Date('2026-12-07T05:15:00+01:00'),
+    });
+    await notifyScheduleChanges([], updated, {
+      repo,
+      sender,
+      now: () => new Date('2026-12-07T05:16:00+01:00'),
+    });
+    expect(sent).toEqual([]);
+    expect(await repo.pendingScheduleNotices()).toEqual([]);
   });
 
   it('ignores changes elsewhere on the line, other trains and weekend-only dates', async () => {

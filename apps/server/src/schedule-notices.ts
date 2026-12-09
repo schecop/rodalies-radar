@@ -83,7 +83,13 @@ export async function notifyScheduleChanges(
         const current = [...timetable.schedules.values()].find(
           (s) => s.line === p.line && s.trainNumber === p.trainNumber && s.dates.has(date),
         );
-        return (current?.id ?? null) === p.afterId;
+        if ((current?.id ?? null) !== p.afterId) return false;
+        // Still their train on their section under another line label (R2S → R2, F37): the
+        // train did not stop serving them, whatever the per-line comparison said.
+        return !(
+          p.effect.kind === 'no_longer_serves' &&
+          usualTrainOn(timetable, trip, date)?.match === 'usual'
+        );
       });
     if (!matches || !trip) {
       await deps.repo.deletePendingScheduleNotice(pending.tripId, pending.changeKey);
