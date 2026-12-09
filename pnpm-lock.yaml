@@ -283,6 +283,9 @@ importers:
 
   packages/core:
     dependencies:
+      fflate:
+        specifier: ^0.8.3
+        version: 0.8.3
       gtfs-realtime-bindings:
         specifier: ^3.0.0
         version: 3.0.0

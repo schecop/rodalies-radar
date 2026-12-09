@@ -11,6 +11,7 @@ import {
   classifyAlert,
   lineNamedOnlyAsAlternative,
   tripScope,
+  type TripScope,
 } from './policy.ts';
 import { isDisrupted, lineScope, sectionHealth } from './line-watch.ts';
 import {
@@ -748,6 +749,16 @@ const planJourney: ToolDef = {
   },
 };
 
+/** The alert is about one of these lines (not only naming it as the substitute to use). */
+function alertOnLines(a: Alert, lines: string[]): boolean {
+  return lines.some(
+    (l) =>
+      a.lines.includes(l) &&
+      (!a.taggedAllLines || a.text.includes(l)) &&
+      !lineNamedOnlyAsAlternative(a.text, l),
+  );
+}
+
 const lineStatus: ToolDef = {
   name: 'line_status',
   description:
@@ -769,14 +780,7 @@ const lineStatus: ToolDef = {
     if (!ctx.snapshot) return { line, feed: feedStatus(ctx) };
     const nowSec = ctx.now.getTime() / 1000;
     const alerts = [...ctx.snapshot.alerts.values()].filter(
-      (a) =>
-        !asked ||
-        family.some(
-          (l) =>
-            a.lines.includes(l) &&
-            (!a.taggedAllLines || a.text.includes(l)) &&
-            !lineNamedOnlyAsAlternative(a.text, l),
-        ),
+      (a) => !asked || alertOnLines(a, family),
     );
     const trains = [...ctx.snapshot.trains.values()].filter(
       (t) => !asked || family.includes(t.line),
@@ -798,6 +802,96 @@ const lineStatus: ToolDef = {
           delay_min: Math.round((t.delaySec ?? 0) / 60),
         })),
       alerts: alerts.slice(0, 8).map((a) => alertJson(a, nowSec)),
+    };
+  },
+};
+
+/** Alerts listed per kind: the rest is counted, never dropped silently. */
+const ALERTS_PER_KIND = 10;
+
+/**
+ * The incidents and planned works Renfe publishes, for a line, for a section between two stations
+ * (the same relevance rule as the warnings: it touches the line and the section, or names no
+ * section), or for the whole network. Split into live incidents and planned works. With the feed
+ * down it says so; an empty list would read as "no incidents".
+ */
+const lineAlerts: ToolDef = {
+  name: 'line_alerts',
+  description:
+    'Live incidents and planned works published by Renfe, split in two lists. Filter by line ("R2S"; "R2" covers R2, R2N and R2S), by a section (from + to, both directions: only alerts that touch the lines and stations between them, as the warnings do) or both; with no filter, the whole network. Texts are Renfe’s own, in Spanish or Catalan. When live data is unavailable the result says so and has no lists: never read that as no incidents.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      line: { type: 'string', description: 'Line, e.g. "R2S", "R4" (optional)' },
+      from: {
+        type: 'string',
+        description: 'One end of a section, station name or id (optional; needs to)',
+      },
+      to: {
+        type: 'string',
+        description: 'The other end of the section, station name or id (optional; needs from)',
+      },
+    },
+  },
+  run(input, ctx) {
+    const given = (v: unknown) => typeof v === 'string' && v.trim() !== '';
+    if (given(input.from) !== given(input.to))
+      throw new ToolInputError('from and to go together: pass both for a section, or neither');
+    const asked = given(input.line) ? (input.line as string).trim().toUpperCase() : null;
+    const known = knownLines(ctx);
+    let family = asked ? lineFamily(asked, known).filter((l) => known.has(l)) : [];
+    if (asked && family.length === 0)
+      return { error: `unknown line "${asked}"`, lines: [...known].sort(compareLines) };
+
+    let section: { from: Station; to: Station; scope: TripScope } | null = null;
+    if (given(input.from)) {
+      const from = station(ctx, input.from, 'from');
+      if ('error' in from) return from;
+      const to = station(ctx, input.to, 'to');
+      if ('error' in to) return to;
+      const scope = lineScope(ctx.timetable, from.station.id, to.station.id);
+      if (scope.lines.length === 0)
+        return {
+          error: `no line runs directly between ${from.station.name} and ${to.station.name}: use plan_journey, or ask for each line`,
+        };
+      if (asked) {
+        family = family.filter((l) => scope.lines.includes(l));
+        if (family.length === 0)
+          return {
+            error: `${asked} does not run between ${from.station.name} and ${to.station.name}`,
+            lines_here: scope.lines,
+          };
+        scope.lines = family;
+      }
+      section = { from: from.station, to: to.station, scope };
+    }
+
+    const out = {
+      ...(asked ? { line: asked, ...(family.length > 1 ? { lines: family } : {}) } : {}),
+      ...(section
+        ? { from: section.from.name, to: section.to.name, lines_on_section: section.scope.lines }
+        : {}),
+      feed: feedStatus(ctx),
+    };
+    if (!ctx.snapshot) return out;
+
+    const nowSec = ctx.now.getTime() / 1000;
+    const stations = [...ctx.timetable.stations.values()];
+    const matching = [...ctx.snapshot.alerts.values()].filter((a) =>
+      section
+        ? alertAffectsTrip(a, section.scope, stations, ctx.network)
+        : !asked || alertOnLines(a, family),
+    );
+    const live = matching.filter((a) => classifyAlert(a, nowSec) === 'live');
+    const planned = matching.filter((a) => classifyAlert(a, nowSec) === 'planned');
+    const list = (alerts: Alert[]) =>
+      alerts.slice(0, ALERTS_PER_KIND).map((a) => alertJson(a, nowSec));
+    return {
+      ...out,
+      live_total: live.length,
+      live: list(live),
+      planned_total: planned.length,
+      planned: list(planned),
     };
   },
 };
@@ -881,16 +975,32 @@ export const AGENT_TOOLS: ToolDef[] = [
   myTrips,
 ];
 
-/** Runs a tool by name; bad input and unknown tools come back as `{ error }`, never thrown. */
+/**
+ * The tools an MCP server offers: the bot's read-only ones plus line_alerts. No my_trips (MCP has
+ * no user or auth). The bot keeps offering AGENT_TOOLS, so its evals do not move.
+ */
+export const MCP_TOOLS: ToolDef[] = [
+  findStation,
+  departuresTool,
+  planJourney,
+  lineStatus,
+  lineAlerts,
+];
+
+/**
+ * Runs a tool by name (from `tools`, default the bot's); bad input and unknown tools come back as
+ * `{ error }`, never thrown.
+ */
 export function runTool(
   name: string,
   input: unknown,
   ctx: ToolContext,
+  tools: readonly ToolDef[] = AGENT_TOOLS,
 ): { result: unknown; isError: boolean } {
   let args = (input ?? {}) as Record<string, unknown>;
   const legacy = LEGACY[name];
   if (legacy) [name, args] = legacy(args);
-  const tool = AGENT_TOOLS.find((t) => t.name === name);
+  const tool = tools.find((t) => t.name === name);
   if (!tool) return { result: { error: `unknown tool ${name}` }, isError: true };
   try {
     const result = tool.run(args, ctx);

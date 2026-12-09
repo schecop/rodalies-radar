@@ -1,93 +1,30 @@
 /**
- * Static GTFS I/O: download Renfe's Cercanías zip, stream it into the pure timetable builder
- * from `@rodalies-radar/core`, and refresh it every night, comparing the new file with the old
- * one so schedule changes (works, new variants) can reach the users they affect.
+ * Static GTFS I/O: download Renfe's Cercanías zip, stream it into core's pure loader, and refresh
+ * it every night, comparing the new file with the old one so schedule changes (works, new
+ * variants) can reach the users they affect.
  */
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, readFile, rename, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { Unzip, UnzipInflate } from 'fflate';
 import {
-  createTimetableBuilder,
   diffTimetables,
+  fetchStaticGtfs,
+  loadTimetableFromZip,
   madridClock,
+  msUntilNextRefresh,
   type Network,
   type ScheduleChange,
   type Timetable,
 } from '@rodalies-radar/core';
 
-export const STATIC_GTFS_URL =
-  'https://ssl.renfe.com/ftransit/Fichero_CER_FOMENTO/fomento_transit.zip';
 const ONE_DAY_MS = 24 * 3600 * 1000;
-/** Renfe publishes around 04:08 Madrid time; refresh a little later. */
-const REFRESH_AT_MADRID_SEC = 5 * 3600 + 15 * 60;
 const RETRY_MS = 3600 * 1000;
 
-const SMALL_FILES = ['routes.txt', 'calendar.txt', 'stops.txt'] as const;
-/** Big files, streamed line by line into the builder. */
-const STREAMED = { 'stop_times.txt': 'stopTimeLine', 'trips.txt': 'tripLine' } as const;
-
-/**
- * Streams the zip once. Small files are collected as text; stop_times.txt (~276 MB) and
- * trips.txt (~20 MB) go line by line into the builder, which keeps Rodalies rows only and
- * accepts the files in any order.
- */
-export async function loadTimetable(zipPath: string, network: Network): Promise<Timetable> {
-  const builder = createTimetableBuilder(network);
-  const texts = new Map<string, string>();
-  const seen = new Set<string>();
-
-  await new Promise<void>((resolve, reject) => {
-    const unzip = new Unzip((file) => {
-      const name = file.name.split('/').pop()!;
-      const decoder = new TextDecoder();
-      if ((SMALL_FILES as readonly string[]).includes(name)) {
-        let text = '';
-        file.ondata = (err, chunk, final) => {
-          if (err) return reject(err);
-          text += decoder.decode(chunk, { stream: !final });
-          if (final) texts.set(name, text);
-        };
-        file.start();
-      } else if (name in STREAMED) {
-        const feed = STREAMED[name as keyof typeof STREAMED];
-        seen.add(name);
-        let rest = '';
-        file.ondata = (err, chunk, final) => {
-          if (err) return reject(err);
-          try {
-            const lines = (rest + decoder.decode(chunk, { stream: !final })).split('\n');
-            rest = final ? '' : lines.pop()!;
-            for (const line of lines) if (line.trim()) builder[feed](line);
-          } catch (error) {
-            reject(error as Error);
-          }
-        };
-        file.start();
-      }
-    });
-    unzip.register(UnzipInflate);
-    createReadStream(zipPath)
-      .on('data', (chunk) => unzip.push(chunk as Uint8Array))
-      .on('end', () => {
-        unzip.push(new Uint8Array(0), true);
-        resolve();
-      })
-      .on('error', reject);
-  });
-
-  for (const name of SMALL_FILES) {
-    if (!texts.has(name)) throw new Error(`static GTFS: ${name} missing from the zip`);
-  }
-  for (const name of Object.keys(STREAMED)) {
-    if (!seen.has(name)) throw new Error(`static GTFS: ${name} missing from the zip`);
-  }
-  builder.routes(texts.get('routes.txt')!);
-  builder.calendar(texts.get('calendar.txt')!);
-  builder.stops(texts.get('stops.txt')!);
-  return builder.build();
+/** Streams the zip file into core's pure loader; the file stays on disk (rotation below). */
+export function loadTimetable(zipPath: string, network: Network): Promise<Timetable> {
+  return loadTimetableFromZip(createReadStream(zipPath), network);
 }
 
 /**
@@ -121,23 +58,9 @@ export function loadTimetableInWorker(
   });
 }
 
-async function download(fetchImpl: typeof fetch): Promise<Uint8Array> {
-  const res = await fetchImpl(STATIC_GTFS_URL, { signal: AbortSignal.timeout(120_000) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error('not a zip');
-  return bytes;
-}
+const download = (fetchImpl: typeof fetch) => fetchStaticGtfs({ fetch: fetchImpl });
 
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
-
-/** Milliseconds from `now` to the next 05:15 in Madrid. */
-export function msUntilNextRefresh(now: Date): number {
-  const { seconds } = madridClock(now);
-  let wait = REFRESH_AT_MADRID_SEC - seconds;
-  if (wait <= 0) wait += 24 * 3600;
-  return wait * 1000;
-}
 
 export interface TimetableServiceOptions {
   network: Network;

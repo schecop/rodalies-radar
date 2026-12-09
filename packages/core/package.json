@@ -1,14 +1,39 @@
 {
   "name": "@rodalies-radar/core",
-  "private": true,
+  "version": "0.1.0",
+  "description": "Pure Rodalies de Catalunya logic: GTFS and GTFS-RT, relevance, and the agent/MCP tools. Unofficial, not affiliated with Renfe.",
+  "license": "MIT",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/schecop/rodalies-radar.git",
+    "directory": "packages/core"
+  },
+  "files": [
+    "dist",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts"
   },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.build.json",
+    "prepack": "pnpm build"
   },
   "dependencies": {
+    "fflate": "^0.8.3",
     "gtfs-realtime-bindings": "^3.0.0"
   }
 }

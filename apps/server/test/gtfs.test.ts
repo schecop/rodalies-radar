@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { strToU8, zipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
-import { RODALIES } from '@rodalies-radar/core';
-import { TimetableService, msUntilNextRefresh } from '../src/gtfs.ts';
+import { RODALIES, msUntilNextRefresh } from '@rodalies-radar/core';
+import { TimetableService } from '../src/gtfs.ts';
 
 // Renfe's zip layout, tiny: train 25484 (R2S) Castelldefels → Sants on 4 and 5 Dec.
 function zip(stopTimes: string): Uint8Array {
