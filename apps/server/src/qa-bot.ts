@@ -6,6 +6,7 @@
  * Run: pnpm qa            (all profiles)   ·   pnpm qa returning   (profiles whose name matches)
  * Prints each transcript; read them like a user would.
  */
+import { existsSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
@@ -42,8 +43,17 @@ const MONTCADA_WORKS = {
   end: null,
 };
 
-// Wednesday 9 Dec 2026, 21:00 in Madrid.
-const NOW = new Date('2026-12-09T20:00:00Z');
+// Friday 11 Dec 2026, 21:00 in Madrid: "lunes a viernes" looks up Monday 14, a normal weekday.
+const NOW = new Date('2026-12-11T20:00:00Z');
+
+/**
+ * The timetable QA runs on: a pinned copy of Renfe's file, not the one the bot refreshes every
+ * night. The expectations name real train numbers, and Renfe's daily file drops past days and
+ * relabels lines (F37: R2S → R2), so QA on the live file went red for reasons outside the bot.
+ * To move QA to a newer file: copy data/gtfs/fomento_transit.zip to data/qa/ under a new date,
+ * point this at it, set NOW inside its dates, and update the expectations that change.
+ */
+const QA_TIMETABLE = process.env.QA_GTFS ?? `${config.dataDir}qa/fomento_transit-2026-12-11.zip`;
 
 export const PROFILES: Profile[] = [
   // ── Line watches: commuters who ride a section every day at varying times ──────────────────
@@ -55,7 +65,6 @@ export const PROFILES: Profile[] = [
       'Calafell',
       'Passeig de Gràcia',
       { tap: /distintas horas/ },
-      { tap: /Las dos/ },
       { tap: /Mañana y tarde/ },
       { tap: /Lunes a viernes/ },
     ],
@@ -126,10 +135,7 @@ export const PROFILES: Profile[] = [
   },
   {
     name: 'line-english',
-    steps: [
-      '/viaje Sitges to Passeig de Gràcia, any train, mornings and evenings, weekdays',
-      'either',
-    ],
+    steps: ['/viaje Sitges to Passeig de Gràcia, any train, mornings and evenings, weekdays'],
     expect: { trips: ['Sitges → Barcelona-Passeig de Gràcia LINE mask 31'] },
     never: [/agente/],
   },
@@ -137,7 +143,6 @@ export const PROFILES: Profile[] = [
     name: 'line-edit-hours-after-save',
     steps: [
       '/viaje de Gavà a Sants a distintas horas por las mañanas L-V',
-      { tap: /Solo la R2S/ },
       'mejor de 8 a 11',
       'solo lunes y martes',
     ],
@@ -147,7 +152,7 @@ export const PROFILES: Profile[] = [
   {
     name: 'same-train-after-mode-question',
     steps: ['/viaje', 'Gavà', 'Sants', 'siempre el mismo', '8:00', 'el de las 08:06', 'L-V'],
-    expect: { trips: ['Gavà → Barcelona-Sants R2S 28272 mask 31'] },
+    expect: { trips: ['Gavà → Barcelona-Sants R2 28272 mask 31'] },
     never: [/agente/],
   },
   {
@@ -186,8 +191,8 @@ export const PROFILES: Profile[] = [
     ],
     expect: {
       trips: [
-        'Barcelona-Passeig de Gràcia → Calafell R2S 25555 mask 7',
-        'Barcelona-Passeig de Gràcia → Calafell R2S 25557 mask 24',
+        'Barcelona-Passeig de Gràcia → Calafell R2 25555 mask 7',
+        'Barcelona-Passeig de Gràcia → Calafell R2 25557 mask 24',
       ],
     },
     never: [/agente/],
@@ -200,7 +205,7 @@ export const PROFILES: Profile[] = [
   {
     name: 'days-before-train',
     steps: ['/viaje', 'Gavà', 'Sants', '8:00', 'de lunes a jueves', 'el de las 08:06'],
-    expect: { trips: ['Gavà → Barcelona-Sants R2S 28272 mask 15'] },
+    expect: { trips: ['Gavà → Barcelona-Sants R2 28272 mask 15'] },
   },
   {
     name: 'split-return-after-save',
@@ -260,11 +265,12 @@ export const PROFILES: Profile[] = [
     name: 'one-shot-route',
     steps: [
       '/viaje',
-      'De Granollers Centre a Passeig de Gràcia a las 8',
+      // Was Granollers Centre: the R2 Nord is cut at Montcada until 14 Dec 2026 (real works).
+      'De Sitges a Passeig de Gràcia a las 8',
       { tap: /^0[78]:/ },
       'entre semana',
     ],
-    expect: { trips: ['Granollers Centre → Barcelona-Passeig de Gràcia mask 31'] },
+    expect: { trips: ['Sitges → Barcelona-Passeig de Gràcia mask 31'] },
   },
   {
     name: 'one-shot-command-args',
@@ -303,7 +309,7 @@ export const PROFILES: Profile[] = [
   {
     name: 'train-number',
     steps: ['/viaje', 'Castelldefels', 'Sants', '25506', { tap: /Lunes a viernes/ }],
-    expect: { trips: ['Castelldefels → Barcelona-Sants R2S 25506 mask 31'] },
+    expect: { trips: ['Castelldefels → Barcelona-Sants R2 25506 mask 31'] },
   },
   {
     name: 'line-in-time-answer',
@@ -373,8 +379,9 @@ export const PROFILES: Profile[] = [
   },
   {
     name: 'ambiguous-one-shot',
-    steps: ['/viaje Mollet a Sants a las 7', { tap: /Mollet/ }, { tap: /^07:/ }, 'entre semana'],
-    expect: { trips: ['/Mollet/ → Barcelona-Sants mask 31'] },
+    // Was "Mollet": both Mollets are on lines cut at Montcada until 14 Dec 2026 (real works).
+    steps: ['/viaje Sabadell a Sants a las 7', { tap: /Centre/ }, { tap: /^07:/ }, 'entre semana'],
+    expect: { trips: ['/Sabadell/ → Barcelona-Sants mask 31'] },
   },
   {
     name: 'catalan-one-shot',
@@ -489,14 +496,7 @@ export const PROFILES: Profile[] = [
   },
   {
     name: 'prompt-example-line-only',
-    steps: [
-      '/viaje',
-      'la R2 Sud',
-      'de Castelldefels a Sants',
-      { tap: /Solo la R2S/ },
-      'todo el día',
-      'L-V',
-    ],
+    steps: ['/viaje', 'la R2 Sud', 'de Castelldefels a Sants', 'todo el día', 'L-V'],
     expect: { trips: ['Castelldefels → Barcelona-Sants LINE mask 31'] },
     never: [/agente/, /No encuentro/],
   },
@@ -521,6 +521,19 @@ export const PROFILES: Profile[] = [
     ],
     expect: { trips: ['Barcelona Fabra i Puig → Cerdanyola del Vallès LINE R4/R7 mask 31'] },
     never: [/agente/],
+  },
+  {
+    // F40: the real chat of 11 Dec 2026, word for word. The section was asked for again.
+    name: 'line-follow-request-r7-section',
+    steps: [
+      'quiero darle seguimiento a la R7 entre Fabra i Puig y Cerdanyola',
+      { tap: /Cerdanyola del Vallès/ },
+      { tap: /Solo la R7/ },
+      { tap: /Tardes/ },
+      { tap: /Todos los días/ },
+    ],
+    expect: { trips: ['Barcelona Fabra i Puig → Cerdanyola del Vallès LINE R7 mask 127'] },
+    never: [/agente/, /Entre qué estaciones/],
   },
   {
     name: 'line-asks-which-line',
@@ -564,7 +577,6 @@ export const PROFILES: Profile[] = [
     confirm: 'manual',
     steps: [
       '/viaje de Gavà a Sants, sin hora fija, por las mañanas, L-V',
-      { tap: /Las dos/ },
       'no, solo de lunes a jueves',
       'sí',
     ],
@@ -574,11 +586,7 @@ export const PROFILES: Profile[] = [
   {
     name: 'confirm-cancel-saves-nothing',
     confirm: 'manual',
-    steps: [
-      '/viaje de Gavà a Sants, sin hora fija, por las mañanas, L-V',
-      { tap: /Las dos/ },
-      { tap: /Cancelar/ },
-    ],
+    steps: ['/viaje de Gavà a Sants, sin hora fija, por las mañanas, L-V', { tap: /Cancelar/ }],
     expect: { trips: [] },
   },
   {
@@ -586,7 +594,6 @@ export const PROFILES: Profile[] = [
     confirm: 'manual',
     steps: [
       '/viaje de Gavà a Sants, sin hora fija, por las mañanas, L-V',
-      { tap: /Las dos/ },
       { tap: /Corregir/ },
       { tap: /Horas/ },
       'de 7 a 9',
@@ -613,7 +620,6 @@ export const PROFILES: Profile[] = [
     confirm: 'manual',
     steps: [
       '/viaje de Gavà a Sants, sin hora fija, por las mañanas, L-V',
-      { tap: /Las dos/ },
       '¿hay retrasos ahora en la R2 Sud?',
       'sí',
     ],
@@ -624,7 +630,6 @@ export const PROFILES: Profile[] = [
     confirm: 'manual',
     steps: [
       '/viaje de Gavà a Sants, sin hora fija, por las mañanas, L-V',
-      { tap: /Las dos/ },
       'ok',
       '/mis_viajes',
       { tap: /Quitar/ },
@@ -811,7 +816,11 @@ async function run(profile: Profile, timetable: Awaited<ReturnType<typeof loadTi
 }
 
 const filter = process.argv[2];
-const timetable = await loadTimetable(config.dataDir + 'gtfs/fomento_transit.zip', config.network);
+if (!existsSync(QA_TIMETABLE))
+  throw new Error(
+    `QA timetable ${QA_TIMETABLE} is missing: copy data/gtfs/fomento_transit.zip there (see QA_TIMETABLE)`,
+  );
+const timetable = await loadTimetable(QA_TIMETABLE, config.network);
 const results: [string, boolean][] = [];
 for (const p of PROFILES.filter((p) => !filter || p.name.includes(filter))) {
   const { text, ok } = await run(p, timetable);
