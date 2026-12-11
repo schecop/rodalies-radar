@@ -24,10 +24,16 @@ What changed in this repo to make that possible:
   tool list.
 - `tsconfig.build.json` and `publishConfig`: workspace consumers still import `src/`; the tarball
   exports `dist/`.
+- (11 Dec, 0.1.1) GTFS-RT is decoded with `protobufjs` from the official `.proto` instead of
+  `gtfs-realtime-bindings`, which ships `protobufjs-cli` (jsdoc, lodash, two deprecated packages) as a
+  runtime dependency. Same output on the recorded and the live feeds; the consumer's lockfile grows by
+  53 lines instead of about 480.
+- (11 Dec, 0.1.4) `MCP_TOOLS_ES`: the same tools with descriptions and parameter help in Spanish, as
+  reforma-digital's other servers have. The bot keeps the English texts.
 
 ## Alternatives considered
 - **Copy or port the tools into reforma-digital:** two copies of the relevance rules and timetable
-  logic that already needed fixes found in production (FAILURES.md); they would drift, and every fix
+  logic that keep needing fixes (FAILURES.md); they would drift, and every fix
   would be made twice. Also unreviewable for the maintainers as a one-off dump.
 - **A package that proxies to our server (HTTP):** reforma-digital would depend on our uptime, our
   Postgres-backed bot process and our Renfe polling, and would route every call through a host we pay
@@ -36,11 +42,13 @@ What changed in this repo to make that possible:
 
 ## Consequences
 - One source of truth: the bot and the MCP run the same tested code; a fix in core reaches both.
-- reforma-digital applies a 7-day `minimumReleaseAge`: a new core version is installable there 7 days
-  after publishing, so the MCP lags the bot by at least a week. Core's public API (the tool list,
+- reforma-digital applies a 7-day `minimumReleaseAge` and does not grant exceptions (their #111): a
+  new core version is installable there 7 days after publishing, so the MCP lags the bot by at least a
+  week, and the PR is opened only once the version is old enough. Core's public API (the tool list,
   `ToolContext`, the loaders) is now a contract: change it with a version bump.
-- Publishing needs a license (recommended MIT, like reforma-digital), an npm account and the free org
-  `rodalies-radar`. Until published, the other repo can only use a local tarball (`file:`), which must
-  never be committed.
+- Published under MIT by Pablo (npm org `rodalies-radar`): 0.1.0 to 0.1.3 on 11 Dec 2026, fixing what
+  two reviews of the reforma-digital contribution found (dates outside the timetable or impossible,
+  cancelled trains counted as running, the R2S/R2 relabel of F38).
 - Revisit if a second consumer appears (then a separate repo for the package) or if the memory of the
-  in-process timetable (about 400 MB peak at load) is a problem for their hosting.
+  in-process timetable (466–480 MB peak while loading, ~340 MB after, measured locally) is a problem
+  for their hosting.

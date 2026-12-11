@@ -4,7 +4,7 @@
 
 > Unofficial. Not affiliated with Renfe or Rodalies de Catalunya. Data: Renfe's open GTFS and GTFS-RT feeds.
 
-Status (5 Dec 2026): works end to end on Pablo's own Telegram; launch to the first 20-50 commuters is next. Part of a one-week build sprint whose lead skill is **observability and live debugging of an agent with real users**.
+Status (11 Dec 2026): works end to end on Pablo's own Telegram; not yet launched to other commuters. The core is published on npm, and an MCP server built on it is being prepared for reforma-digital. Part of a one-week build sprint whose lead skill is **observability and live debugging of an agent with real users**.
 
 ---
 
@@ -35,7 +35,7 @@ Telegram question ─▶ agent loop (LLMClient) ─▶ tools over timetable + li
 ```
 
 - **No LLM on the warning path.** Diff, relevance, dedupe and the message are code and templates: it is the latency-critical path.
-- **`packages/core` is pure** (decoding, timetable, journeys, relevance, warning policy, agent tools), with no database, Telegram or tracing imports, so it can be served as an MCP server as is.
+- **`packages/core` is pure** (decoding, timetable, journeys, relevance, warning policy, agent tools), with no database, Telegram or tracing imports, so it can be served as an MCP server as is. It is published on npm as [`@rodalies-radar/core`](https://www.npmjs.com/package/@rodalies-radar/core) (MIT) for an MCP server in [reforma-digital](https://github.com/samuelcorsan/reforma-digital) ([ADR-0009](docs/adr/0009-mcp-npm-package.md)).
 - **State survives restarts:** the last feed snapshot and each trip's watch state are persisted, so a deploy never repeats a warning.
 - **Model-agnostic agent:** a hand-written tool loop over an `LLMClient` interface; the model per role is config. Today: Claude Haiku 5.5, thinking off, prompt caching on the system prompt and tools (decision process in [`docs/model-research.md`](docs/model-research.md)).
 - **Cost guards:** per-user daily turn cap, global daily USD cap from a ledger of every turn, max loop iterations, short history.
@@ -64,7 +64,7 @@ Node 24, pnpm, Docker.
 cp .env.example .env          # Telegram bot token, Anthropic key, Langfuse keys
 docker compose up -d          # Postgres
 pnpm install
-pnpm check                    # typecheck, lint, 88 tests (no network: recorded feeds, fake model)
+pnpm check                    # typecheck, lint, tests (no network: recorded feeds, fake model)
 QUIET=1 pnpm start            # poller + watcher + bot + agent + API on :3000 (QUIET: no sound)
 pnpm web                      # dashboard on :5173
 pnpm ask "próximos trenes de Gavà a Sants"   # one real agent turn from the terminal (paid, ~$0.0003)
