@@ -1,6 +1,9 @@
-import GtfsRealtimeBindings from 'gtfs-realtime-bindings';
+import protobuf from 'protobufjs';
+import { GTFS_REALTIME_PROTO } from './gtfs-realtime-proto.ts';
 
-const { transit_realtime } = GtfsRealtimeBindings;
+const FeedMessageType = protobuf
+  .parse(GTFS_REALTIME_PROTO)
+  .root.lookupType('transit_realtime.FeedMessage');
 
 /** Renfe's public GTFS-RT feeds (all Cercanías núcleos in one file each). No key needed. */
 export const FEED_URLS = {
@@ -26,8 +29,8 @@ export class FeedUnavailableError extends Error {
 
 /** Decodes a GTFS-RT protobuf payload into a plain object. */
 export function decodeFeed(bytes: Uint8Array) {
-  const message = transit_realtime.FeedMessage.decode(bytes);
-  return transit_realtime.FeedMessage.toObject(message, {
+  const message = FeedMessageType.decode(bytes);
+  return FeedMessageType.toObject(message, {
     longs: Number,
     enums: String,
     defaults: false,
