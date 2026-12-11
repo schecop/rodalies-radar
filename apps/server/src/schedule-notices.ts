@@ -11,6 +11,7 @@ import {
   changeForTrip,
   formatMadridTime,
   formatMinutes,
+  lineFamily,
   madridClock,
   runsOn,
   usualTrainOn,
@@ -46,6 +47,24 @@ export function formatDates(dates: string[], max = 4): string {
   return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} y ${shown.at(-1)}` : shown[0]!;
 }
 
+/**
+ * The change is about the saved train: same number, and its line or the label Renfe moved it to
+ * (a trip saved as R2S whose train is now published as R2, F37). Without this, a real change to a
+ * relabelled train never reaches its riders.
+ */
+function isSavedTrain(
+  trip: { line: string; trainNumber: string },
+  line: string,
+  trainNumber: string,
+  timetable: Timetable,
+): boolean {
+  if (trip.trainNumber !== trainNumber) return false;
+  if (trip.line === line) return true;
+  const lines = new Set<string>();
+  for (const s of timetable.schedules.values()) lines.add(s.line);
+  return lineFamily(trip.line, lines).includes(line);
+}
+
 const shift = (sec: number) => {
   const min = Math.round(sec / 60);
   return min > 0 ? `${min} min más tarde` : `${-min} min antes`;
@@ -73,8 +92,7 @@ export async function notifyScheduleChanges(
     const dates = p.dates.filter((date) => date >= today && trip && runsOn(trip, date));
     const matches =
       trip &&
-      trip.line === p.line &&
-      trip.trainNumber === p.trainNumber &&
+      isSavedTrain(trip, p.line, p.trainNumber, timetable) &&
       trip.fromStationId === p.fromStationId &&
       trip.toStationId === p.toStationId &&
       trip.departureMin === p.departureMin &&
@@ -103,11 +121,11 @@ export async function notifyScheduleChanges(
     let text: string;
     if (p.effect.kind === 'no_longer_serves') {
       const sub = usualTrainOn(timetable, trip, dates[0]!);
-      const alt =
-        sub && sub.match === 'nearest'
-          ? ` El más cercano ese día: ${esc(sub.departure.trip.line)} de las ${formatMadridTime(sub.departure.departsAt)}.`
-          : '';
-      text = `📅 <b>Cambio de horario de Renfe:</b> ${mine} no hará tu trayecto el ${formatDates(dates)}.${alt} Ese día vigilaré el tren más cercano.`;
+      // Never promise a train to watch that the timetable does not have (works with a bus, F38).
+      const alt = !sub
+        ? ' El horario no tiene ningún tren que haga tu trayecto cerca de esa hora; si Renfe pone autobús, no sale en el horario.'
+        : `${sub.match === 'nearest' ? ` El más cercano ese día: ${esc(sub.departure.trip.line)} de las ${formatMadridTime(sub.departure.departsAt)}.` : ''} Ese día vigilaré el tren más cercano.`;
+      text = `📅 <b>Cambio de horario de Renfe:</b> ${mine} no hará tu trayecto el ${formatDates(dates)}.${alt}`;
     } else {
       const newTime = formatMinutes(
         Math.round((trip.departureMin * 60 + p.effect.departureShiftSec) / 60),
@@ -130,16 +148,21 @@ export async function notifyScheduleChanges(
     sent++;
   }
 
-  await queueScheduleChanges(changes, deps.repo, readAt);
+  await queueScheduleChanges(changes, timetable, deps.repo, readAt);
   return sent;
 }
 
 /** Persist candidates before replacing the timetable file, so a crash cannot lose the first read. */
-export async function queueScheduleChanges(changes: ScheduleChange[], repo: Repo, readAt: Date) {
+export async function queueScheduleChanges(
+  changes: ScheduleChange[],
+  timetable: Timetable,
+  repo: Repo,
+  readAt: Date,
+) {
   const today = madridClock(readAt).date;
   for (const trip of await repo.activeTrips()) {
     for (const change of changes) {
-      if (change.line !== trip.line || change.trainNumber !== trip.trainNumber) continue;
+      if (!isSavedTrain(trip, change.line, change.trainNumber, timetable)) continue;
       const dates = change.dates.filter((date) => date >= today && runsOn(trip, date));
       if (!dates.length) continue;
       const effect = changeForTrip(change, trip.fromStationId, trip.toStationId);

@@ -52,7 +52,7 @@ describe('TimetableService', () => {
       network: RODALIES,
       fetchImpl: fakeRenfe(zip(NORMAL), zip(NORMAL), zip(FROM_GAVA), 'down'),
       onChanges: (changes) => void seen.push(changes.map((c) => `${c.kind} ${c.trainNumber}`)),
-      onBeforeCommit: (_changes, readAt) => void staged.push(readAt),
+      onBeforeCommit: (_changes, _timetable, readAt) => void staged.push(readAt),
       log: () => {},
       inWorker: false,
     });

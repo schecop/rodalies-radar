@@ -176,6 +176,24 @@ describe('schedule change notices', () => {
     expect(sent[0]!.html).toMatch(/Ese día vigilaré el tren más cercano/);
   });
 
+  it('with no train near that time, says so instead of promising one to watch (F38)', async () => {
+    const fromGava: Schedule = { ...r2s28015, id: 'gava', stops: r2s28015.stops.slice(1) };
+    // Works: nothing at all leaves Castelldefels that day.
+    const updated = { ...replaced(r2s28015, fromGava), callsByStation: new Map() };
+    await notifyScheduleChanges([change(fromGava, ['20261207'])], updated, {
+      repo,
+      sender,
+      now: () => new Date('2026-12-07T05:15:00+01:00'),
+    });
+    await notifyScheduleChanges([], updated, {
+      repo,
+      sender,
+      now: () => new Date('2026-12-07T05:16:00+01:00'),
+    });
+    expect(sent[0]!.html).toMatch(/no hará tu trayecto el lun 7 dic\. El horario no tiene ningún tren/);
+    expect(sent[0]!.html).not.toMatch(/vigilaré/);
+  });
+
   it('a train Renfe only relabels (R2S → R2) is still theirs: no notice (F37)', async () => {
     const asR2: Schedule = { ...r2s28015, id: 'as-r2', line: 'R2' };
     const updated = replaced(r2s28015, asR2);
@@ -192,6 +210,40 @@ describe('schedule change notices', () => {
     });
     expect(sent).toEqual([]);
     expect(await repo.pendingScheduleNotices()).toEqual([]);
+  });
+
+  it('a real change to a train Renfe relabelled (saved R2S, now R2) still reaches its riders (F38)', async () => {
+    // Renfe's file after 9 Dec 2026: no R2S left, every R2 Sud train published as R2.
+    const asR2 = (s: Schedule): Schedule => (s.line === 'R2S' ? { ...s, line: 'R2' } : s);
+    const relabel = (t: typeof timetable) => {
+      const map = new Map([...t.schedules.values()].map((s) => [s.id, asR2(s)]));
+      const callsByStation = new Map(
+        [...t.callsByStation].map(([id, calls]) => [
+          id,
+          calls.map((c) => ({ ...c, schedule: map.get(c.schedule.id)! })),
+        ]),
+      );
+      return { ...t, schedules: new Map([...map].map(([, s]) => [s.id, s])), callsByStation };
+    };
+    const r2 = asR2(r2s28015);
+    // On Mon 7 Dec it ends at Gavà: it no longer reaches Sants.
+    const cut: Schedule = { ...r2, id: 'cut', stops: r2.stops.filter((s) => s.stopId !== '71801') };
+    const updated = relabel(replaced(r2s28015, { ...r2s28015, ...cut, line: 'R2S' }));
+    const changes = [{ ...change(cut, ['20261207']), line: 'R2', before: r2 }];
+    await notifyScheduleChanges(changes, updated, {
+      repo,
+      sender,
+      now: () => new Date('2026-12-04T05:15:00+01:00'),
+    });
+    expect(await repo.pendingScheduleNotices()).toHaveLength(1);
+    const n = await notifyScheduleChanges([], updated, {
+      repo,
+      sender,
+      now: () => new Date('2026-12-05T05:15:00+01:00'),
+    });
+    expect(n).toBe(1);
+    expect(sent[0]!.html).toContain('tu R2S 28015 de las 07:32');
+    expect(sent[0]!.html).toContain('no hará tu trayecto el lun 7 dic');
   });
 
   it('ignores changes elsewhere on the line, other trains and weekend-only dates', async () => {

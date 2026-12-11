@@ -92,11 +92,12 @@ export function lineFamily(line: string, known: Iterable<string>): string[] {
   const all = new Set(known);
   for (const k of all)
     if (k.length === wanted.length + 1 && k.startsWith(wanted) && /[A-Z]$/.test(k)) out.add(k);
-  // A variant the timetable no longer has, "R2S" → R2: Renfe relabelled the R2 Sud and most R2
-  // Nord trains as R2 in the 9 Dec 2026 file (F37). Only when the variant is gone, so "R2N"
-  // keeps meaning R2 Nord while Renfe publishes it.
+  // A variant always includes its base line, "R2S" → R2: Renfe relabelled the R2 Sud and most R2
+  // Nord trains as R2 in the 9 Dec 2026 file (F37), yet still publishes a stray R2S train and 40
+  // R2N ones, so "only once the variant is gone" left R2S and R2N riders without their trains
+  // (F38). At a shared station "R2N" also lists R2 Sud trains: wider, never missing.
   const base = wanted.slice(0, -1);
-  if (!all.has(wanted) && /\d[A-Z]$/.test(wanted) && all.has(base)) out.add(base);
+  if (/\d[A-Z]$/.test(wanted) && all.has(base)) out.add(base);
   return [...out].sort((a, b) => (a === wanted ? -1 : b === wanted ? 1 : a.localeCompare(b)));
 }
 

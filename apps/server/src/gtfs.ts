@@ -68,7 +68,11 @@ export interface TimetableServiceOptions {
   /** Called after each successful download, with any schedule changes from today on. */
   onChanges?: (changes: ScheduleChange[], timetable: Timetable) => Promise<void> | void;
   /** Persist change candidates before the current file is replaced. */
-  onBeforeCommit?: (changes: ScheduleChange[], readAt: Date) => Promise<void> | void;
+  onBeforeCommit?: (
+    changes: ScheduleChange[],
+    timetable: Timetable,
+    readAt: Date,
+  ) => Promise<void> | void;
   log?: (message: string) => void;
   /** Load in a worker thread (default). Tests turn it off. */
   inWorker?: boolean;
@@ -139,7 +143,7 @@ export class TimetableService {
         fromDate: madridClock(new Date()).date,
       });
       const readAt = new Date();
-      await this.options.onBeforeCommit?.(changes, readAt);
+      await this.options.onBeforeCommit?.(changes, timetable, readAt);
       const previous = join(this.dir, 'fomento_transit.prev.zip');
       if (current) await rename(this.path, previous);
       try {

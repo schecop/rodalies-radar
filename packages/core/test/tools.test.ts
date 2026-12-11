@@ -357,9 +357,11 @@ describe('agent tools', () => {
     });
     // "R1" is not "R11": only one extra letter counts.
     expect(lineFamily('R1', ['R1', 'R11', 'R2S'])).toEqual(['R1']);
-    // F37: a variant Renfe no longer publishes means its base line; one it still does, itself.
+    // F37/F38: a variant includes its base line, even while Renfe still publishes a few trains
+    // under it (one stray R2S, 40 R2N in the 11 Dec 2026 file).
     expect(lineFamily('R2S', ['R2', 'R2N'])).toEqual(['R2S', 'R2']);
-    expect(lineFamily('R2N', ['R2', 'R2N'])).toEqual(['R2N']);
+    expect(lineFamily('R2S', ['R2', 'R2N', 'R2S'])).toEqual(['R2S', 'R2']);
+    expect(lineFamily('R2N', ['R2', 'R2N'])).toEqual(['R2N', 'R2']);
     expect(lineFamily('R11', ['R1'])).toEqual(['R11']);
   });
 
@@ -376,6 +378,16 @@ describe('agent tools', () => {
   it('F25: a whole line runs from its first to its last station', () => {
     expect(lineEnds(tt, 'R2S')).toEqual({ line: 'R2S', aId: '71705', bId: '71801' });
     expect(lineEnds(tt, 'R9')).toBeNull();
+    // F38: once Renfe publishes the R2 Sud as R2, "toda la R2S" has no ends of its own (the
+    // longest R2 run may be the Nord branch): null, so the bot asks for the section.
+    const relabelled = {
+      ...tt,
+      schedules: new Map(
+        [...tt.schedules].map(([id, s]) => [id, s.line === 'R2S' ? { ...s, line: 'R2' } : s]),
+      ),
+    };
+    expect(lineEnds(relabelled, 'R2S')).toBeNull();
+    expect(lineEnds(relabelled, 'R2')).toEqual({ line: 'R2', aId: '71705', bId: '71801' });
   });
 });
 

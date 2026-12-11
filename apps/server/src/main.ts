@@ -69,7 +69,8 @@ async function flushChanges(): Promise<void> {
 const timetables: TimetableService = new TimetableService(config.dataDir + 'gtfs/', {
   network: config.network,
   log: (m) => log(`timetable: ${m}`),
-  onBeforeCommit: (changes, readAt) => queueScheduleChanges(changes, repo, readAt),
+  onBeforeCommit: (changes, timetable, readAt) =>
+    queueScheduleChanges(changes, timetable, repo, readAt),
   // start() may refresh (file a day old) before the watcher and the bot exist: queue until ready.
   onChanges: (changes, timetable): void => {
     pendingChanges.push([changes, timetable, timetables.fetchedAt]);

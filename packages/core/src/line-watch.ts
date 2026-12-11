@@ -30,7 +30,11 @@ export function lineEnds(
 ): { line: string; aId: string; bId: string } | null {
   const known = new Set<string>();
   for (const s of timetable.schedules.values()) known.add(s.line);
-  const family = new Set(lineFamily(line, known));
+  const [wanted, ...rest] = lineFamily(line, known);
+  // The line under its own label when Renfe publishes it. A variant it no longer does ("R2S",
+  // now R2, F38) has no whole line of its own: the base's longest run is the other branch, so the
+  // bot asks for the section instead.
+  const family = new Set(known.has(wanted!) ? [wanted] : /\d[A-Z]$/.test(wanted!) ? [] : rest);
   let best: { line: string; stops: { stopId: string }[] } | null = null;
   for (const s of timetable.schedules.values())
     if (family.has(s.line) && (!best || s.stops.length > best.stops.length)) best = s;
