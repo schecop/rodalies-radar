@@ -9,6 +9,7 @@ export default defineConfig({
     projects: [
       { extends: true, test: { name: 'core', root: 'packages/core' } },
       { extends: true, test: { name: 'server', root: 'apps/server' } },
+      { extends: true, test: { name: 'mcp', root: 'packages/mcp' } },
     ],
   },
 });

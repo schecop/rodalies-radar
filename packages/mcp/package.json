@@ -1,0 +1,58 @@
+{
+  "name": "@rodalies-radar/mcp",
+  "version": "0.1.0",
+  "description": "MCP server for Rodalies de Catalunya: stations, departures, journeys, line status and live alerts from Renfe's open data. Unofficial, not affiliated with Renfe or Rodalies de Catalunya.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/schecop/rodalies-radar.git",
+    "directory": "packages/mcp"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "rodalies",
+    "renfe",
+    "gtfs",
+    "barcelona"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "bin": {
+    "rodalies-mcp": "./src/cli.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "bin": {
+      "rodalies-mcp": "./dist/cli.js"
+    },
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.build.json",
+    "start": "tsx src/cli.ts",
+    "prepack": "pnpm build"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "@rodalies-radar/core": "workspace:^"
+  }
+}
