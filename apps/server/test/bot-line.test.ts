@@ -1,4 +1,4 @@
-import { RODALIES } from '@rodalies-radar/core';
+import { createTimetableBuilder, RODALIES, type Timetable } from '@rodalies-radar/core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createBot } from '../src/bot/bot.ts';
 import { schema } from '../src/db/index.ts';
@@ -17,6 +17,42 @@ import {
 
 const timetable = testTimetable();
 const NOW = new Date('2026-12-04T20:00:00Z');
+
+/**
+ * F40: R7 Fabra i Puig → Cerdanyola del Vallès → Cerdanyola Universitat (real stop ids), hourly
+ * from 06:05 to 22:05, Friday 4 to Monday 7 Dec 2026.
+ */
+function r7Timetable(): Timetable {
+  const b = createTimetableBuilder(RODALIES);
+  b.routes('route_id\n51T0025R7\n');
+  const days = [
+    ['5137V', '20261204'],
+    ['5138S', '20261205'],
+    ['5139D', '20261206'],
+    ['5140L', '20261207'],
+  ] as const;
+  b.calendar(
+    'service_id,start_date,end_date\n' + days.map(([s, d]) => `${s},${d},${d}`).join('\n'),
+  );
+  b.stops(
+    'stop_id,stop_name,stop_lat,stop_lon\n78802,Barcelona Fabra i Puig,0,0\n78706,Cerdanyola del Vallès,0,0\n72503,Cerdanyola Universitat,0,0\n',
+  );
+  const trips = ['route_id,service_id,trip_id'];
+  b.stopTimeLine('trip_id,arrival_time,departure_time,stop_id,stop_sequence');
+  for (const [svc] of days) {
+    for (let h = 6; h <= 22; h++) {
+      const id = `${svc}${27000 + h}R7`;
+      trips.push(`51T0025R7,${svc},${id}`);
+      const at = (m: number) => `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00`;
+      b.stopTimeLine(`${id},${at(5)},${at(5)},78802,1`);
+      b.stopTimeLine(`${id},${at(20)},${at(20)},78706,2`);
+      b.stopTimeLine(`${id},${at(25)},${at(25)},72503,3`);
+    }
+  }
+  b.trips(trips.join('\n'));
+  return b.build();
+}
+const r7 = r7Timetable();
 
 describe('bot: line watches (a section at varying times)', () => {
   let repo: Repo;
@@ -290,6 +326,57 @@ describe('bot: line watches (a section at varying times)', () => {
       fromStationId: '71705',
       toStationId: '71801',
     });
+  });
+
+  // F40 (11 Dec 2026): the watch request was left in the route, so the section was asked again.
+  /** The same bot on a timetable with the R7 Fabra i Puig → Cerdanyola. */
+  const onR7 = async () => {
+    const fake = fakeTelegram();
+    sent = fake.sent;
+    bot = createBot({
+      transport: fake.transport,
+      token: 'test',
+      repo,
+      network: RODALIES,
+      timetable: () => r7,
+      botInfo: BOT_INFO,
+      now: () => NOW,
+      ask: async ({ text }) => {
+        asked.push(text);
+        return 'respuesta';
+      },
+    });
+    await bot.init();
+  };
+
+  it('F40: "quiero darle seguimiento a la R7 entre Fabra i Puig y Cerdanyola" reads the section', async () => {
+    await onR7();
+    await say('quiero darle seguimiento a la R7 entre Fabra i Puig y Cerdanyola');
+    expect(texts(sent).join('\n')).not.toMatch(/Entre qué estaciones/);
+    // "Cerdanyola" alone is two stations: the usual pick, then straight to the hours.
+    expect(last()).toMatch(/varias estaciones que encajan con «cerdanyola»/);
+    const pick = lastButtons(sent).find((b) => b.text === 'Cerdanyola del Vallès');
+    expect(pick).toBeDefined();
+    await tap(pick!.data);
+    expect(last()).toMatch(/Fabra i Puig ↔ Cerdanyola del Vallès.*A qué horas sueles viajar/s);
+    await tap('win:all');
+    await tap('wd:127');
+    await confirm();
+    expect(asked).toEqual([]);
+    expect((await saved()).trips[0]).toMatchObject({
+      kind: 'line',
+      line: 'R7',
+      fromStationId: '78802',
+      toStationId: '78706',
+    });
+  });
+
+  it('F40: "…de Fabra i Puig a Cerdanyola del Vallès" goes straight to the hours', async () => {
+    await onR7();
+    await say('quiero darle seguimiento a la R7 de Fabra i Puig a Cerdanyola del Vallès');
+    expect(texts(sent)).toHaveLength(1);
+    expect(last()).toMatch(/Fabra i Puig ↔ Cerdanyola del Vallès.*A qué horas sueles viajar/s);
+    expect(asked).toEqual([]);
   });
 
   it('F25: leaving /viaje tells the agent, so it does not say "use /viaje" blind', async () => {

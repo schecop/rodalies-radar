@@ -485,6 +485,62 @@ describe('line watches', () => {
   });
 });
 
+// F40 (11 Dec 2026): "quiero darle seguimiento a" stayed in the route, and "entre Fabra i Puig y
+// Cerdanyola" was cut at the "i" inside the station name.
+describe('a watch request before the trip', () => {
+  const stations: Station[] = [
+    ['78802', 'Barcelona Fabra i Puig'],
+    ['78706', 'Cerdanyola del Vallès'],
+    ['72503', 'Cerdanyola Universitat'],
+    ['71801', 'Barcelona-Sants'],
+    ['71500', 'Vilanova i la Geltrú'],
+    ['71706', 'Gavà'],
+  ].map(([id, name]) => ({ id, name, lat: 0, lon: 0 }) as unknown as Station);
+
+  it.each([
+    // The real message, word for word.
+    ['quiero darle seguimiento a la R7 entre Fabra i Puig y Cerdanyola', 'R7'],
+    ['quiero darle seguimiento a la R7 de Fabra i Puig a Cerdanyola', 'R7'],
+    ['Quiero hacer un seguimiento de la R7 de Fabra i Puig a Cerdanyola', 'R7'],
+    ['¿Puedes vigilarme la R7 entre Fabra i Puig y Cerdanyola?', 'R7'],
+    ['avísame de la R7 de Fabra i Puig a Cerdanyola', 'R7'],
+    ['vull fer el seguiment de la R7 entre Fabra i Puig i Cerdanyola', 'R7'],
+    ["Vigila'm la R7 de Fabra i Puig a Cerdanyola", 'R7'],
+    ['I want to track the R7 between Fabra i Puig and Cerdanyola', 'R7'],
+    ['please keep an eye on Fabra i Puig to Cerdanyola', null],
+  ])('%s', (text, line) => {
+    const req = parseTripRequest(text);
+    expect(req.mode).toBe('line');
+    expect(req.line).toBe(line);
+    expect(req.minutes).toBeNull();
+    const route = resolveRoute(stations, req.route);
+    expect(route?.fromMatches[0]?.station.name).toBe('Barcelona Fabra i Puig');
+    // "Cerdanyola" alone is two stations: the bot asks which, as for any ambiguous name.
+    expect(route?.toMatches.slice(0, 2).map((m) => m.station.name)).toEqual(
+      expect.arrayContaining(['Cerdanyola del Vallès', 'Cerdanyola Universitat']),
+    );
+  });
+
+  it('a follow word with a time is still one train', () => {
+    const req = parseTripRequest('track my train from Gavà to Sants at 8');
+    expect(req.mode).toBeNull();
+    expect(req.minutes).toBe(480);
+    expect(resolveRoute(stations, req.route)).toMatchObject({ from: 'gava', to: 'sants' });
+  });
+
+  it('"entre" with a Catalan "i" in a station name tries every cut', () => {
+    for (const text of [
+      'entre Sants i Vilanova i la Geltrú',
+      'entre Vilanova i la Geltrú y Sants',
+    ]) {
+      const route = resolveRoute(stations, parseTripRequest(text).route);
+      expect(
+        [route?.fromMatches[0]?.station.name, route?.toMatches[0]?.station.name].sort(),
+      ).toEqual(['Barcelona-Sants', 'Vilanova i la Geltrú']);
+    }
+  });
+});
+
 describe('parseTripRequest with dates', () => {
   const SUNDAY = new Date('2026-12-06T08:00:00Z');
   const stations = [

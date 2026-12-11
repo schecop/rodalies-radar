@@ -299,6 +299,23 @@ describe('agent tools', () => {
     ).toMatchObject({ alerts: expect.stringMatching(/^unknown/) });
   });
 
+  it('my_trips: saved trips say they are already watched (F39), none points to /viaje', () => {
+    const train = {
+      kind: 'train' as const,
+      from: 'Calafell',
+      to: 'Barcelona-Passeig de Gràcia',
+      line: 'R2S',
+      trainNumber: '25713',
+      departure: '07:37',
+      days: 'Mon-Fri',
+    };
+    const saved = run('my_trips', {}, ctx({ myTrips: [train] })).result as { note: string };
+    expect(saved.note).toMatch(/already saved and watched/);
+    expect(saved.note).toMatch(/Never tell them to save/);
+    const none = run('my_trips', {}, ctx({ myTrips: [] })).result as { note: string };
+    expect(none.note).toMatch(/\/viaje/);
+  });
+
   it('my_trips: a line watch comes with its section live status, both ways', () => {
     const line = {
       kind: 'line' as const,

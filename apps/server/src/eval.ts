@@ -121,6 +121,19 @@ for (const c of cases) {
       windows: null,
     });
   }
+  if (c.savedTrain) {
+    const [h, m] = c.savedTrain.departure.split(':').map(Number);
+    await repo.addTrip(user.id, {
+      kind: 'train',
+      fromStationId: c.savedTrain.from,
+      toStationId: c.savedTrain.to,
+      line: 'R2S',
+      trainNumber: c.savedTrain.trainNumber,
+      departureMin: h! * 60 + m!,
+      weekdays: c.savedTrain.weekdays,
+      windows: null,
+    });
+  }
   const view = feedFor(c);
   const at = c.at ? caseClock(c.at, new Date()) : new Date();
   const agent = new Agent({

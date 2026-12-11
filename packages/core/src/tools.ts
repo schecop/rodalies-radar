@@ -276,7 +276,9 @@ function departureJson(d: LiveDeparture, toName?: string, nowMs?: number) {
 
 function alertJson(a: Alert, nowSec: number, maxText = Infinity) {
   const text = a.text.length > maxText ? `${a.text.slice(0, maxText - 1)}…` : a.text;
-  return { kind: classifyAlert(a, nowSec), lines: a.lines.slice(0, 6), text };
+  // F41: the list used to be cut to its first 6 lines, alphabetically: an alert Renfe tags to
+  // every line lost the very line asked about ("R1, R11, R13…" for an R2 notice).
+  return { kind: classifyAlert(a, nowSec), lines: a.taggedAllLines ? 'all' : a.lines, text };
 }
 
 /** Alerts on the lines and stations between two stations (any line that links them). */
@@ -913,7 +915,11 @@ const myTrips: ToolDef = {
   run(_input, ctx) {
     if (!ctx.myTrips.length)
       return { trips: [], note: 'No saved trips. They can add one with /viaje.' };
-    return { trips: ctx.myTrips.map((t) => (t.kind === 'line' ? withSectionStatus(t, ctx) : t)) };
+    return {
+      trips: ctx.myTrips.map((t) => (t.kind === 'line' ? withSectionStatus(t, ctx) : t)),
+      // F39: without this, the model pointed users to /viaje for a trip already saved.
+      note: 'These trips are already saved and watched: the user gets a card before leaving and warnings when something affects them. Never tell them to save these with /viaje.',
+    };
   },
 };
 

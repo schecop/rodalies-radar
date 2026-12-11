@@ -687,12 +687,53 @@ const DAYS_SPAN = new RegExp(
 const TIME_SPAN =
   /(?:^|\s)((?:a las|a la|a les|sobre las|hacia las|cap a les|at|around)?\s*\d{1,2}(?:\s*[:.h]\s*\d{2})?\s*(?:h|am|pm)?(?:\s+(?:y media|y cuarto|menos cuarto|i mitja|i quart|(?:y|i|menos|menys) \d{1,2}(?!\s*[:.h]?\d)|de la (?:manana|tarde|noche|tarda|nit)|del mati))?)(?=[\s,.]|$)/;
 
+// F40: "quiero darle seguimiento a la R7 entre…", "vull fer el seguiment de…", "I want to track…",
+// "¿puedes avisarme de…": the request to be kept informed, said before the trip. Normalised text.
+const WATCH_VERB =
+  // seguimiento / seguiment, with its verb: "darle seguimiento a", "fer el seguiment de"
+  '(?:(?:dar|darle|darles|hacer|hacerle|hazle|haz|llevar|tener|fer|fer li|fes|fes li|donar|donar li|portar)\\s+)?(?:un |el |l )?(?:seguimiento|seguiment)|' +
+  'seguir(?:la|le|lo|me)?|sigue(?:me|s)?|sigas|segueix(?:i|in|me| m)?|seguim|' +
+  'vigila(?:r|rla|rle|rme|me|s| m)?|vigiles|vigilis|vigilar m|' +
+  'avisa(?:r|rme|me|s| m)?|avisar m|avises|avisis|notifica(?:r|rme|me| m)?|alerta(?:r|rme|me| m)?|' +
+  'informa(?:r|rme|me| m)?|mantenme informado|mantingues me informat|' +
+  'monitoriza(?:r|rla)?|monitoritza(?:r)?|controla(?:r|rla|me)?|' +
+  'track|watch|follow|monitor|keep an eye on|keep me (?:posted|updated|informed)|alert me|notify me|warn me|let me know';
+const WATCH_PREAMBLE = new RegExp(
+  '^(?:(?:hola|hi|hey|buenas|bon dia|buenos dias|oye|ey|porfa|por favor|si us plau|sisplau|please)[\\s,]+)*' +
+    '(?:(?:puedes|podrias|pots|podries|can you|could you|would you)\\s+)?' +
+    '(?:(?:yo |jo )?(?:quiero|quisiera|me gustaria|necesito|vull|voldria|m agradaria|necessito|' +
+    'i want|i d like|i would like|i need|i wanna)(?: you)?(?: to)?\\s+)?' +
+    '(?:que\\s+)?(?:(?:me|em|m)\\s+)?' +
+    `(?:${WATCH_VERB})` +
+    '(?:\\s+(?:a|al|de|del|d|sobre|en|on|about|of|for|si hay|si hi ha))?\\b\\s*',
+);
+/**
+ * "entre Calafell y Passeig de Gràcia" → "calafell a passeig de gracia". "y" and "and" never occur
+ * inside a station name, so the first one is the cut (F40: "entre Fabra i Puig y Cerdanyola"). A
+ * Catalan "i" can ("Fabra i Puig i Cerdanyola"): with one it is the cut; with several the text
+ * stays "entre …" and `resolveRoute` tries each.
+ */
+function betweenToRoute(s: string): string {
+  const m = /^(?:entre|between)\s+/.exec(s);
+  if (!m) return s;
+  const body = s.slice(m[0].length);
+  const cut =
+    /\s+(?:y|and)\s+/.exec(body) ??
+    (body.match(/\s+i\s+/g)?.length === 1 ? /\s+i\s+/.exec(body) : null);
+  return cut ? `${body.slice(0, cut.index)} a ${body.slice(cut.index + cut[0].length)}` : s;
+}
+
+/** Watch words that mean following a section ("seguimiento", "track"), not one train. */
+const FOLLOW_WORD = /\b(?:segui|sigue|sigas|segueix|seguim|follow|track|monitor|keep an eye)/;
+
 /**
  * Takes a trip written in one message apart: "guarda mi tren de Gavà a Sants a las 8 de lunes a
  * viernes" → route "gava a sants", 08:00, Monday-Friday. Stations are matched by `resolveRoute`.
  */
 export function parseTripRequest(text: string, now?: Date): TripRequest {
+  const watch = WATCH_PREAMBLE.exec(normalizeText(text));
   let s = normalizeText(text)
+    .slice(watch?.[0].length ?? 0)
     .replace(
       /^(?:guarda(?:me)?|guardar|apunta(?:me)?|anade|desa(?:m)?|save|vigila(?:me)?|avisame|avisa(?:m)?)\b\s*/,
       '',
@@ -707,6 +748,7 @@ export function parseTripRequest(text: string, now?: Date): TripRequest {
   const line = lineMentioned(s);
   let mode: 'line' | null =
     LINE_MODE.test(s) ||
+    (watch !== null && /\b(?:sigue|seguir|segueix|follow|monitoriza)\b/.test(watch[0])) ||
     /^(?:sigue|seguir|segueix|follow|monitoriza|quiero seguir|vull seguir)\b/.test(s) ||
     /^(?:toda |tota |the )?(?:la |el )?(?:linea|linia|line|tramo|tram)\b/.test(s)
       ? 'line'
@@ -758,12 +800,14 @@ export function parseTripRequest(text: string, now?: Date): TripRequest {
     .replace(/[\s,.]+$/, '')
     .replace(/\s+(?:a las|a la|a les|sobre las|at|las|y|i|and)$/, '')
     .replace(/^(?:de|desde|des de|from|del)\s+/, '')
-    // "entre Calafell y Passeig de Gràcia" → "calafell a passeig de gracia".
-    .replace(/^(?:entre|between)\s+(.+?)\s+(?:y|i|and)\s+/, '$1 a ')
     .replace(/[\s,.]+$/, '')
     .trim();
+  s = betweenToRoute(s);
   // A line named with no time ("la R2 Sud de Gavà a Sants"): the commuter follows the line.
   if (line && minutes === null) mode = 'line';
+  // "quiero darle seguimiento de Gavà a Sants" with no time: the section too. With a time ("track
+  // my train at 8") it stays one train.
+  if (watch && FOLLOW_WORD.test(watch[0]) && minutes === null) mode = 'line';
   return { route: s, minutes, weekdays, windows: win.windows, mode, line, dates };
 }
 
@@ -1010,12 +1054,18 @@ export interface ResolvedRoute {
  */
 export function resolveRoute(
   stations: Iterable<Station>,
-  route: string,
+  text: string,
   network: Network = RODALIES,
 ): ResolvedRoute | null {
   const all = [...stations];
   let best: (ResolvedRoute & { score: number }) | null = null;
-  for (const sep of route.matchAll(ROUTE_SEP)) {
+  // "entre fabra i puig i cerdanyola" (left so by `parseTripRequest`): every "i" is a possible cut.
+  const between = /^(?:entre|between)\s+/.exec(text);
+  const route = between ? text.slice(between[0].length) : text;
+  const seps = between
+    ? [...route.matchAll(/\s+(?:y|i|and)\s+/g), ...route.matchAll(ROUTE_SEP)]
+    : route.matchAll(ROUTE_SEP);
+  for (const sep of seps) {
     const from = route.slice(0, sep.index).trim();
     const to = route
       .slice(sep.index + sep[0].length)

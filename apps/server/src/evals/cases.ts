@@ -29,6 +29,14 @@ export interface EvalCase {
   feed?: 'incident' | 'down';
   /** Saved before asking: a line watch (from, to) for the test user. */
   lineWatch?: [string, string];
+  /** Saved before asking: one usual R2S train (station ids, "HH:MM", weekday mask). */
+  savedTrain?: {
+    from: string;
+    to: string;
+    trainNumber: string;
+    departure: string;
+    weekdays: number;
+  };
   /**
    * A fixed clock, "sat 21:36": that weekday and time on its next date after today (Madrid), so
    * questions about "tonight" have stable answers. "sun 01:30" is still Saturday's service day.
@@ -361,6 +369,23 @@ export const CASES: EvalCase[] = [
     question: 'Dime el próximo tren a Castelldefels',
     notMatches: [/timetable/i, /\bthe next\b|\btrain\b/i],
     language: 'es',
+  },
+  {
+    // F39: with the 07:37 already saved, it ended "you can save it with /viaje" after line_status.
+    id: 'saved-train-no-viaje',
+    at: 'mon 07:00',
+    savedTrain: {
+      from: '71601',
+      to: '71802',
+      trainNumber: '25506',
+      departure: '07:37',
+      weekdays: 31,
+    },
+    question: 'Is my line OK right now?',
+    tools: ['my_trips'],
+    notMatches: [/\/viaje/, /\b(you can|to) save\b|\bsave (it|this|your)\b/i],
+    language: 'en',
+    failure: 'F39',
   },
 ];
 

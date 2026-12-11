@@ -168,6 +168,29 @@ describe('line_alerts', () => {
     expect(ok({ from: 'Castelldefels', to: 'Gavà' }, down)).not.toHaveProperty('live');
   });
 
+  it('F41: an alert tagged to every line says "all", never a cut list without the line asked', () => {
+    // 11 Dec 2026: an R2 notice tagged to 19 lines came out as "R1, R11, R13, R14, R15, R16".
+    const many = ['R1', 'R11', 'R13', 'R14', 'R15', 'R16', 'R2', 'R3', 'R4', 'R7'];
+    const c = ctx({
+      snapshot: {
+        feedTimestamp: sec,
+        alertsTimestamp: sec,
+        alerts: new Map([
+          [
+            'ALL',
+            alert({ id: 'ALL', text: 'Aviso para la R4.', lines: many, taggedAllLines: true }),
+          ],
+          ['TWO', alert({ id: 'TWO', text: 'Obras en Martorell.', lines: ['R4', 'R7'] })],
+        ]),
+        trains: new Map(),
+      },
+    });
+    const r = ok({ line: 'R4' }, c);
+    const texts = [...r.live, ...r.planned] as { text: string; lines: unknown }[];
+    expect(texts.find((a) => a.text === 'Aviso para la R4.')?.lines).toBe('all');
+    expect(texts.find((a) => a.text === 'Obras en Martorell.')?.lines).toEqual(['R4', 'R7']);
+  });
+
   it('bad input is an error result, not an empty answer', () => {
     expect(run({ from: 'Gavà' })).toMatchObject({ isError: true });
     expect(run({ to: 'Gavà' })).toMatchObject({ isError: true });
