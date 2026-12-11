@@ -339,6 +339,34 @@ describe('agent tools', () => {
     expect(run('line_status', { line: 'R99' }).isError).toBe(true);
   });
 
+  it('line_status: a cancelled train is not counted as running', () => {
+    const snap = snapshot();
+    snap.trains.set('5140L28099R2S', {
+      tripId: '5140L28099R2S',
+      trainNumber: '28099',
+      line: 'R2S',
+      delaySec: null,
+      cancelled: true,
+      nextStopId: null,
+      nextStopTime: null,
+    });
+    expect(run('line_status', { line: 'R2S' }, ctx({ snapshot: snap })).result).toMatchObject({
+      trains_running: 1,
+      cancelled: 1,
+    });
+  });
+
+  it('an impossible date is an input error, never 3 March or a day without trains', () => {
+    for (const [tool, args] of [
+      ['departures', { from: 'Gavà', date: '2026-12-32' }],
+      ['plan_journey', { from: 'Castelldefels', to: 'Sants', date: '2027-02-31' }],
+    ] as const) {
+      const { result, isError } = run(tool, args);
+      expect(isError).toBe(true);
+      expect(result).toEqual({ error: 'date must be a real YYYY-MM-DD date' });
+    }
+  });
+
   it('every tool has a snake_case name, a description and an object schema', () => {
     for (const t of AGENT_TOOLS) {
       expect(t.name).toMatch(/^[a-z_]+$/);

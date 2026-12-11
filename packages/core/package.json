@@ -1,6 +1,6 @@
 {
   "name": "@rodalies-radar/core",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Pure Rodalies de Catalunya logic: GTFS and GTFS-RT, relevance, and the agent/MCP tools. Unofficial, not affiliated with Renfe.",
   "license": "MIT",
   "type": "module",

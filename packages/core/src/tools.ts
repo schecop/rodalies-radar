@@ -131,6 +131,12 @@ function serviceNow(ctx: ToolContext): { date: string; sec: number } {
     : { date, sec: seconds };
 }
 
+/** "2027-02-31" is not a day: never read it as 3 March or as a day without trains. */
+function isCalendarDate([, y, mo, d]: RegExpExecArray): boolean {
+  const at = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d)));
+  return at.getUTCMonth() === Number(mo) - 1 && at.getUTCDate() === Number(d);
+}
+
 /**
  * The service day asked for ("YYYY-MM-DD", default today), checked against the loaded calendar:
  * a day the timetable does not cover is an error, never an empty list. An explicit date always
@@ -141,7 +147,7 @@ function serviceDay(ctx: ToolContext, date: unknown): { date: string; isToday: b
   let d = today.date;
   if (date !== undefined && date !== null && date !== '') {
     const m = typeof date === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.trim()) : null;
-    if (!m) throw new ToolInputError('date must be YYYY-MM-DD');
+    if (!m || !isCalendarDate(m)) throw new ToolInputError('date must be a real YYYY-MM-DD date');
     d = `${m[1]}${m[2]}${m[3]}`;
   }
   const { firstServiceDate: first, lastServiceDate: last } = ctx.timetable;
@@ -175,7 +181,7 @@ function when(ctx: ToolContext, date: unknown, time: unknown): Date {
   let d = today;
   if (typeof date === 'string' && date) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.trim());
-    if (!m) throw new ToolInputError('date must be YYYY-MM-DD');
+    if (!m || !isCalendarDate(m)) throw new ToolInputError('date must be a real YYYY-MM-DD date');
     d = `${m[1]}${m[2]}${m[3]}`;
     // A day the timetable does not cover is an error, never "no journey" (as in serviceDay).
     serviceDay(ctx, date);
@@ -792,7 +798,8 @@ const lineStatus: ToolDef = {
       line,
       ...(family.length > 1 ? { lines: family } : {}),
       feed: feedStatus(ctx),
-      trains_running: trains.length,
+      // A cancelled train is in the feed but not running (it counts under `cancelled`).
+      trains_running: trains.filter((t) => !t.cancelled).length,
       late_5min_or_more: late.length,
       cancelled: trains.filter((t) => t.cancelled).length,
       worst_delays: late
