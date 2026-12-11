@@ -18,6 +18,7 @@ import { createBot, BOT_COMMANDS } from './bot/bot.ts';
 import { config, requireEnv } from './config.ts';
 import { connect, runMigrations } from './db/index.ts';
 import { TimetableService } from './gtfs.ts';
+import { feedSourceOverride } from './feed-source.ts';
 import { createHttp } from './http.ts';
 import { Poller } from './poller.ts';
 import { Repo } from './repo.ts';
@@ -182,8 +183,12 @@ const watcher: Watcher = new Watcher({
 });
 
 // feedView() reads it; it is only called once polling and the bot have started.
+const demoSource = feedSourceOverride();
 const poller: Poller = new Poller(db, {
   network: config.network,
+  ...(demoSource
+    ? { source: () => demoSource({ timetable: timetables.timetable, network: config.network }) }
+    : {}),
   networkStops: new Set(timetables.timetable.stations.keys()),
   onPoll: async ({ snapshot, detectedAt, events, feedAgeSec, fetchMs }) => {
     if (pendingChanges.length) void flushChanges();

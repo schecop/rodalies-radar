@@ -34,6 +34,11 @@ export interface PollerOptions {
   networkStops?: ReadonlySet<string>;
   onPoll?: (result: PollResult) => Promise<void> | void;
   onUnavailable?: (error: FeedUnavailableError, downSince: Date) => Promise<void> | void;
+  /**
+   * Where snapshots come from: Renfe's two feeds by default. The demo (`pnpm demo`) plugs in a
+   * scripted scenario; it must throw FeedUnavailableError for "feed down", like the real one.
+   */
+  source?: () => Promise<Snapshot>;
 }
 
 export class Poller {
@@ -70,16 +75,7 @@ export class Poller {
   async pollOnce(): Promise<PollResult | null> {
     const started = Date.now();
     try {
-      const [alerts, tripUpdates] = await Promise.all([
-        fetchFeed('alerts'),
-        fetchFeed('tripUpdates'),
-      ]);
-      const snapshot = buildSnapshot(
-        alerts,
-        tripUpdates,
-        this.options.networkStops,
-        this.options.network,
-      );
+      const snapshot = await (this.options.source ?? (() => this.fetchSnapshot()))();
       const events = diffSnapshots(this.current, snapshot);
       const detectedAt = new Date();
       const fetchMs = detectedAt.getTime() - started;
@@ -124,6 +120,14 @@ export class Poller {
       await this.options.onUnavailable?.(error, this.downSince);
       return null;
     }
+  }
+
+  private async fetchSnapshot(): Promise<Snapshot> {
+    const [alerts, tripUpdates] = await Promise.all([
+      fetchFeed('alerts'),
+      fetchFeed('tripUpdates'),
+    ]);
+    return buildSnapshot(alerts, tripUpdates, this.options.networkStops, this.options.network);
   }
 
   /** Delay before the next poll: the interval, doubled per consecutive failure, capped. */

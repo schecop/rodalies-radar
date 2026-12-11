@@ -1,5 +1,8 @@
 # Secrets and operator notes: never committed
 .env
+.env.*
+!.env.example
+!.env.demo.example
 private/
 *.key
 *.pem
@@ -13,4 +16,6 @@ coverage/
 # Downloaded public data (re-fetchable) and run outputs
 data/raw/
 data/gtfs/
+data/demo/
+data/qa/
 runs/

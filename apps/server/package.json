@@ -6,6 +6,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "poll": "tsx src/poll.ts",
     "trains": "tsx src/trains.ts",
+    "demo:stats": "tsx src/demo-stats.ts",
+    "demo": "tsx src/demo/start.ts",
     "db:generate": "drizzle-kit generate",
     "start": "tsx src/main.ts",
     "ask": "tsx src/ask.ts",

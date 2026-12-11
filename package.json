@@ -14,6 +14,8 @@
     "check": "pnpm typecheck && pnpm lint && pnpm test",
     "poll": "pnpm --filter @rodalies-radar/server poll",
     "trains": "pnpm --filter @rodalies-radar/server trains",
+    "demo:stats": "pnpm --filter @rodalies-radar/server demo:stats",
+    "demo": "pnpm --filter @rodalies-radar/server demo",
     "start": "pnpm --filter @rodalies-radar/server start",
     "ask": "pnpm --filter @rodalies-radar/server ask",
     "eval": "pnpm --filter @rodalies-radar/server eval",
