@@ -507,6 +507,12 @@ describe('departures: whole-day questions with their coverage (F24, F26)', () =>
     expect(run('departures', { from: 'Gavà', date: '2026-12-20' }).result).toEqual({
       error: 'timetable not loaded for 2026-12-20 (it covers 2026-12-07 to 2026-12-08)',
     });
+    // plan_journey too: a day outside the timetable is not "no journey".
+    expect(
+      run('plan_journey', { from: 'Castelldefels', to: 'Sants', date: '2026-12-20' }).result,
+    ).toEqual({
+      error: 'timetable not loaded for 2026-12-20 (it covers 2026-12-07 to 2026-12-08)',
+    });
     // Today itself outside the calendar (an old file): an error too, never an empty list.
     expect(run('departures', { from: 'Gavà' }, at('2026-12-10T08:00:00+01:00')).result).toEqual({
       error: 'timetable not loaded for 2026-12-10 (it covers 2026-12-07 to 2026-12-08)',

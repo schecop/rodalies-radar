@@ -177,6 +177,8 @@ function when(ctx: ToolContext, date: unknown, time: unknown): Date {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.trim());
     if (!m) throw new ToolInputError('date must be YYYY-MM-DD');
     d = `${m[1]}${m[2]}${m[3]}`;
+    // A day the timetable does not cover is an error, never "no journey" (as in serviceDay).
+    serviceDay(ctx, date);
   }
   let seconds = d === today ? madridClock(ctx.now).seconds : 0;
   if (typeof time === 'string' && time) {
