@@ -11,11 +11,13 @@ async function query(repo: Repo, q: ReturnType<typeof sql>): Promise<Row[]> {
 /** Historical facts use a single half-open window; snapshots use the same end instant. */
 export async function dashboard(repo: Repo, days: number, tests: boolean, end = new Date()) {
   const start = new Date(end.getTime() - days * 86_400_000);
+  const startIso = start.toISOString();
+  const endIso = end.toISOString();
   const real = tests ? sql`true` : sql`pseudonym not like 'test%'`;
   const realUser = tests ? sql`true` : sql`u.pseudonym not like 'test%'`;
-  const active = sql`t.active and (t.on_date is null or t.on_date >= to_char(${end}::timestamptz at time zone 'Europe/Madrid', 'YYYY-MM-DD'))`;
+  const active = sql`t.active and (t.on_date is null or t.on_date >= to_char(${endIso}::timestamptz at time zone 'Europe/Madrid', 'YYYY-MM-DD'))`;
   const window = (column: ReturnType<typeof sql>) =>
-    sql`${column} >= ${start} and ${column} < ${end}`;
+    sql`${column} >= ${startIso} and ${column} < ${endIso}`;
   const bucket = (column: ReturnType<typeof sql>) =>
     days === 1
       ? sql`date_trunc('hour', ${column})`
@@ -117,7 +119,7 @@ export async function reviewTurns(repo: Repo, days: number, tests: boolean, samp
     : sql`outcome in ('error','max_iterations')`;
   const items = await query(
     repo,
-    sql`select at, outcome, tools, latency_ms, trace_id from agent_turns where at >= ${start} and at < now() and ${real} and ${condition} order by at desc limit ${sample ? 5 : 20}`,
+    sql`select at, outcome, tools, latency_ms, trace_id from agent_turns where at >= ${start.toISOString()} and at < now() and ${real} and ${condition} order by at desc limit ${sample ? 5 : 20}`,
   );
   const base = (process.env.LANGFUSE_BASE_URL ?? 'https://cloud.langfuse.com').replace(/\/$/, '');
   const project = process.env.LANGFUSE_PROJECT_ID;
