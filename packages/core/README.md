@@ -31,7 +31,7 @@ const ctx = { timetable, network: RODALIES, snapshot, feedDownSince: null, now: 
 const result = runTool('departures', { from: 'Castelldefels', to: 'Sants' }, ctx, MCP_TOOLS);
 ```
 
-`MCP_TOOLS` holds `find_station`, `departures`, `plan_journey`, `line_status` and `line_alerts`, each with a name, a description and a JSON Schema for its input, ready to register in an MCP server. Results are plain JSON.
+`MCP_TOOLS` holds `find_station`, `departures`, `plan_journey`, `line_status` and `line_alerts`, each with a name, a description and a JSON Schema for its input, ready to register in an MCP server. `MCP_TOOLS_ES` is the same list with descriptions and parameter help in Spanish. Results are plain JSON.
 
 ## Rules the tools keep
 
@@ -39,7 +39,7 @@ const result = runTool('departures', { from: 'Castelldefels', to: 'Sants' }, ctx
 - **Relevance over coverage.** An alert counts for a journey only if it touches its line and its section.
 - Times are Europe/Madrid. The timetable covers the weeks Renfe publishes. Replacement buses are not in it.
 
-Download the static GTFS (about 30 MB) at most once a day. Renfe publishes a new one around 04:00, and `msUntilNextRefresh()` gives the wait until 05:15 Madrid.
+Download the static GTFS (about 30 MB) at most once a day. The bot refreshes it at 05:15 Madrid, and `msUntilNextRefresh()` gives the wait until then.
 
 ## License
 
