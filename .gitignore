@@ -19,3 +19,6 @@ data/gtfs/
 data/demo/
 data/qa/
 runs/
+
+# Rendered video
+apps/video/out/

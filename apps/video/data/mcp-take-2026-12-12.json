@@ -1,0 +1,47 @@
+{
+  "about": "Real Claude Code session (claude -p, headless, Claude Code 2.1.332) with @rodalies-radar/mcp 0.1.0 + core 0.1.5 (packed tarballs, F41 fixed) on Renfe's LIVE feeds, Sat 12 Dec 2026 ~00:45. Verbatim from the stream-json transcript (raw copy in the private repo). This is the take for the video; it supersedes mcp-take-2026-12-11.json.",
+  "question": "¿Hay incidencias en la R2 entre Gavà y Sants? ¿Y qué trenes tengo el lunes para llegar a Sants antes de las 8:30?",
+  "setup": "claude mcp add rodalies -- npx -y @rodalies-radar/mcp",
+  "events": [
+    {
+      "kind": "tool_call",
+      "tool": "line_alerts",
+      "input": {
+        "line": "R2",
+        "from": "Gavà",
+        "to": "Sants"
+      }
+    },
+    {
+      "kind": "tool_call",
+      "tool": "departures",
+      "input": {
+        "from": "Gavà",
+        "to": "Sants",
+        "date": "2026-12-14",
+        "after": "07:00",
+        "before": "08:30",
+        "pick": "all"
+      }
+    },
+    {
+      "kind": "tool_result",
+      "text": "{\n  \"line\": \"R2\",\n  \"from\": \"Gavà\",\n  \"to\": \"Barcelona-Sants\",\n  \"lines_on_section\": [\n    \"R2\"\n  ],\n  \"feed\": {\n    \"live_data\": \"ok\",\n    \"age_sec\": 10\n  },\n  \"live_total\": 0,\n  \"live\": [],\n  \"planned_total\": 1,\n  \"planned\": [\n    {\n      \"kind\": \"planned\",\n      \"lines\": \"all\",\n      \"text\": \"Por obras de Adif en el entorno de Castelldefels, del 12 de noviembre al 14 de diciembre se modifica temporalmente el servicio de la línea R2. Los trenes Granollers Centre - Castelldefels iniciarán y finalizarán su recorrido en Gavà.\"\n    }\n  ]\n}\nSource: Renfe open data (data.renfe.com): Cercanías timetable (GTFS) and real-time alerts and trip updates (GTFS-RT), licence CC BY 4.0 (creativecommons.org/licenses/by/4.0). Credit it when using the data. Processed with @rodalies-radar/core; unofficial server, not affiliated with Renfe or Rodalies de Catalunya."
+    },
+    {
+      "kind": "tool_result",
+      "text": "{\n  \"from\": \"Gavà\",\n  \"to\": \"Barcelona-Sants\",\n  \"day\": \"2026-12-14 Mon\",\n  \"covers\": {\n    \"after\": \"07:00\",\n    \"before\": \"08:30\",\n    \"lines\": \"all\"\n  },\n  \"total\": 12,\n  \"shown\": \"all 12\",\n  \"more_before\": true,\n  \"more_after\": true,\n  \"gap_range_min\": {\n    \"min\": 4,\n    \"max\": 12\n  },\n  \"trains\": [\n    {\n      \"line\": \"R2\",\n      \"train\": \"28252\",\n      \"towards\": \"Barcelona Estació de França\",\n      \"departs\": \"07:03\",\n      \"arrives\": \"07:22\",\n      \"to\": \"Barcelona-Sants\"\n    },\n    {\n      \"line\": \"R2\",\n      \"train\": \"25500\",\n      \"towards\": \"Barcelona Estació de França\",\n      \"departs\": \"07:12\",\n      \"arrives\": \"07:31\",\n      \"to\": \"Barcelona-Sants\"\n    },\n    {\n      \"line\": \"R2\",\n      \"train\": \"25562\",\n      \"towards\": \"Barcelona Estació de França\",\n      \"departs\": \"07:17\",\n      \"arrives\": \"07:34\",\n      \"to\": \"Barcelona-Sants\"\n    },\n    {\n      \"line\": \"R2\",\n      \"train\": \"28564\",\n      \"towards\": \"Barcelona Sant Andreu\",\n      \"departs\": \"07:29\",\n      \"arrives\": \"07:48\",\n      \"to\": \"Barcelona-Sants\"\n    },\n    {\n      \"line\": \"R2\",\n      \"train\": \"28254\",\n      \"towards\": \"Barcelona Estació de França\",\n      \"departs\": \"07:33\",\n      \"arrives\": \"07:52\",\n      \"to\": \"Barcelona-Sants\"\n    },\n    {\n      \"line\": \"R2\",\n      \"train\": \"25480\",\n      \"towards\": \"Barcelona Estació de França\",\n      \"departs\": \"07:42\",\n      \"arrives\": \"08:01\",\n      \"to\": \"Barcelona-Sants\"\n    },\n    {\n      \"line\": \"R2\",\n      \"train\": \"25504\",\n      \"towards\": \"Barcelona Estació de França\",\n      \"departs\": \"07:47\",\n      \"arrives\": \"08:04\",\n      \"to\": \"Barcelona-Sants\"\n    },\n    {\n      \"line\": \"R2\",\n      \"train\": \"28554\",\n      \"towards\": \"Barcelona Sant Andreu\",\n      \"departs\": \"07:59\",\n      \"arrives\": \"08:18\",\n      \"to\": \"Barcelona-Sants\"\n    },\n    {\n      \"line\": \"R2\",\n      \"train\": \"28272\",\n      \"towards\": \"Barcelona Estació de França\",\n      \"departs\": \"08:06\",\n      \"arrives\": \"08:25\",\n      \"to\": \"Barcelona-Sants\"\n    },\n    {\n      \"line\": \"R2\",\n      \"train\": \"28258\",\n      \"towards\": \"Barcelona Estació de França\",\n      \"departs\": \"08:12\",\n      \"arrives\": \"08:31\",\n      \"to\": \"Barcelona-Sants\"\n    },\n    {\n      \"line\": \"R2\",\n      \"train\": \"25506\",\n      \"towards\": \"Barcelona Estació de França\",\n      \"departs\": \"08:17\",\n      \"arrives\": \"08:34\",\n      \"to\": \"Barcelona-Sants\"\n    },\n    {\n      \"line\": \"R2\",\n      \"train\": \"25488\",\n      \"towards\": \"Barcelona Sant Andreu\",\n      \"departs\": \"08:29\",\n      \"arrives\": \"08:48\",\n      \"to\": \"Barcelona-Sants\"\n    }\n  ],\n  \"by_line\": [\n    {\n      \"line\": \"R2\",\n      \"towards\": \"Barcelona Estació de França / Barcelona Sant Andreu\",\n      \"trains\": 12,\n      \"first\": \"07:03\",\n      \"last\": \"08:29\",\n      \"gap_range_min\": {\n        \"min\": 4,\n        \"max\": 12\n      }\n    }\n  ]\n}\nSource: Renfe open data (data.renfe.com): Cercanías timetable (GTFS) and real-time alerts and trip updates (GTFS-RT), licence CC BY 4.0 (creativecommons.org/licenses/by/4.0). Credit it when using the data. Processed with @rodalies-radar/core; unofficial server, not affiliated with Renfe or Rodalies de Catalunya."
+    },
+    {
+      "kind": "answer",
+      "text": "**Incidencias:** ahora mismo no hay ninguna incidencia en directo entre Gavà y Sants (los datos en tiempo real funcionan). Esto es la foto de hoy sábado: conviene volver a mirarlo el lunes por la mañana.\n\nSí hay **obras programadas** que siguen el lunes 14 de diciembre, que es su último día. Por obras de Adif cerca de Castelldefels, los trenes Granollers Centre – Castelldefels empiezan y terminan en Gavà. Tú sales de Gavà, así que no te afecta.\n\n**Trenes del lunes 14/12 desde Gavà que llegan a Sants antes de las 8:30** (todos R2):\n\n| Sale Gavà | Llega Sants | Destino final |\n|---|---|---|\n| 07:03 | 07:22 | Estació de França |\n| 07:12 | 07:31 | Estació de França |\n| 07:17 | 07:34 | Estació de França |\n| 07:29 | 07:48 | Sant Andreu |\n| 07:33 | 07:52 | Estació de França |\n| 07:42 | 08:01 | Estació de França |\n| 07:47 | 08:04 | Estació de França |\n| 07:59 | 08:18 | Sant Andreu |\n| 08:06 | 08:25 | Estació de França |\n\nEl último que llega antes de las 8:30 es el de las **08:06**, pero solo te deja 5 minutos de margen. Si necesitas estar a las 8:30 en algún sitio, el de las **07:47** (llega 08:04) o el de las **07:59** (llega 08:18) son más seguros. El siguiente, el de las 08:12, ya llega a las 08:31.\n\n_Fuente: datos abiertos de Renfe (CC BY 4.0), a través de un servidor no oficial._"
+    }
+  ],
+  "meta": {
+    "model": "claude-opus-5-5",
+    "durationMs": 16579,
+    "apiMs": 15173,
+    "turns": 4,
+    "reportedCostUsd": 0.15784900000000002
+  }
+}

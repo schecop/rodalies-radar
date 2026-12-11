@@ -1,0 +1,276 @@
+{
+  "about": "Real take of the demo script on real Telegram (Telegram Web, demo bot @rodalies_radar_demo_bot), 11 Dec 2026 ~22:50 local. Bot, watcher and agent (Claude Haiku 5.5) ran unmodified on `pnpm demo`: scripted feed from the real timetable plus Renfe's real alerts saved on 11 Dec, shifted clock. Texts are verbatim. `at` is the demo clock (Madrid), `ms` the agent's measured latency, `latencyMs` the detection → send time logged by the watcher. Source: demo logs + DOM of the chat.",
+  "demo": {
+    "clock": "2026-12-11 (Fri) 06:50 Madrid, then restarted at 07:12 without reset",
+    "trip": "Calafell → Barcelona-Passeig de Gràcia, R2 25506 07:37, Monday to Friday",
+    "phases": "0 on time → 1 +6 min (07:12) → 2 +12 min (07:13) → 4 feed down (07:15) → 0"
+  },
+  "events": [
+    {
+      "at": "06:50",
+      "from": "user",
+      "text": "/start"
+    },
+    {
+      "at": "06:50",
+      "from": "bot",
+      "text": "👋 Hola, soy Rodalies Radar.\n\nVigilo tu trayecto, no toda la red: tu tren de siempre o, si viajas a distintas horas, tu tramo de la línea. Solo te aviso con sonido si pasa algo que te obligue a cambiar de plan (cancelación, retrasos, incidencia en tu tramo), y antes de salir te mando una tarjeta silenciosa con el estado real.\n\nTambién puedes preguntarme cosas como «¿cómo voy a Sants ahora?» o «¿qué pasa en la R2?».\n\n⚠️ Bot no oficial, hecho por un usuario. No está afiliado a Renfe ni a Rodalies de Catalunya.",
+      "note": "first emoji and the tail of this message not captured exactly (emoji rendered as image, text cut at 500 chars): re-read from apps/server/src/bot/texts.ts before using"
+    },
+    {
+      "at": "06:50",
+      "from": "user",
+      "text": "De Calafell a Passeig de Gràcia a las 7:37 de lunes a viernes"
+    },
+    {
+      "at": "06:50",
+      "from": "bot",
+      "text": "Trenes directos Calafell → Barcelona-Passeig de Gràcia cerca de las 07:37. ¿Cuál es el tuyo?\nToca tu tren, o escríbelo: «el segundo», «el de las 7:38». Si cambia según el día: «de lunes a miércoles el primero, jueves y viernes el segundo».",
+      "buttons": [
+        "07:07 R2 → llega 08:10",
+        "07:37 R2 → llega 08:40",
+        "08:07 R2 → llega 09:10"
+      ]
+    },
+    {
+      "at": "06:50",
+      "from": "user",
+      "tap": "07:37 R2 → llega 08:40"
+    },
+    {
+      "at": "06:50",
+      "from": "bot",
+      "text": "📝 Voy a guardar:\n🚆 R2 de las 07:37, Calafell → Barcelona-Passeig de Gràcia, de lunes a viernes\n\n¿Está bien? Toca «Sí», o dime qué cambio («mejor a las 8», «solo de lunes a jueves»).",
+      "buttons": [
+        "✅ Sí",
+        "✏️ Corregir",
+        "❌ Cancelar"
+      ],
+      "note": "emojis on this message and its buttons not captured; check texts.ts"
+    },
+    {
+      "at": "06:50",
+      "from": "user",
+      "tap": "Sí"
+    },
+    {
+      "at": "06:50",
+      "from": "bot",
+      "text": "✅ Guardado: R2 de las 07:37, Calafell → Barcelona-Passeig de Gràcia, de lunes a viernes.\n\nTe mandaré una tarjeta silenciosa una hora antes con el estado real de tu tren, y solo te avisaré con sonido si algo te obliga a cambiar de plan.\n\n¿Algo no cuadra? Escríbeme los días («solo lunes y martes») o la hora («mejor a las 8») y lo cambio.",
+      "buttons": [
+        "Cambiar días",
+        "Guardar la vuelta"
+      ]
+    },
+    {
+      "at": "06:51",
+      "from": "bot",
+      "kind": "card",
+      "silent": true,
+      "pinned": true,
+      "text": "🚆 R2 25506 · Calafell 07:37 → Barcelona-Passeig de Gràcia 08:40\n⏳ Aún no ha salido de origen (sin datos en vivo todavía)\n🚧 Por obras de Adif en el entorno de Castelldefels, del 12 de noviembre al 14 de diciembre se modifica temporalmente el servicio de la línea R2. Los trenes Granollers Centre - Castelldefels iniciarán y finalizarán su recorrido en Gavà.\nSiguientes: 08:07 R2 · 08:37 R2\nActualizado 06:51 · datos de Renfe de hace 0 s"
+    },
+    {
+      "at": "06:51",
+      "from": "user",
+      "text": "¿Cómo llego a Sants ahora?"
+    },
+    {
+      "at": "06:51",
+      "from": "bot",
+      "kind": "agent",
+      "tools": [],
+      "ms": 1046,
+      "usd": 0.000571,
+      "text": "Necesito saber desde dónde sales. ¿En qué estación estás?"
+    },
+    {
+      "at": "06:51",
+      "from": "user",
+      "text": "Desde Calafell"
+    },
+    {
+      "at": "06:51",
+      "from": "bot",
+      "kind": "agent",
+      "tools": [
+        "plan_journey"
+      ],
+      "ms": 2559,
+      "usd": 0.000325,
+      "text": "El próximo es el R2 de las 07:07, que llega a Sants a las 08:04 (57 min) y va en hora según el directo.\n\nDespués: R2 de las 07:37 (llega 08:34) y de las 08:07 (llega 09:04), según horario.\n\nAviso: hasta el 14 de diciembre, por obras de Adif en Castelldefels, algunos trenes R2 empiezan o terminan en Gavà."
+    },
+    {
+      "at": "06:51",
+      "from": "user",
+      "text": "Quin és l'últim tren de Sitges a Barcelona avui?"
+    },
+    {
+      "at": "06:51",
+      "from": "bot",
+      "kind": "agent",
+      "tools": [
+        "departures"
+      ],
+      "ms": 2315,
+      "usd": 0.000515,
+      "text": "L'últim tren de Sitges a Barcelona avui és el R2 de les 22:22, que arriba a Sants a les 23:03 segons l'horari.\n\nEls altres trens del vespre: R2 de les 21:45 i de les 21:57, també cap a Barcelona (Estació de França).\n\nRecorda que fins al 14 de desembre, per obres d'Adif a Castelldefels, els R2 de Granollers Centre a Castelldefels comencen i acaben a Gavà."
+    },
+    {
+      "at": "06:52",
+      "from": "user",
+      "text": "Is my line OK right now?"
+    },
+    {
+      "at": "06:52",
+      "from": "bot",
+      "kind": "agent",
+      "tools": [
+        "my_trips",
+        "line_status"
+      ],
+      "ms": 3045,
+      "usd": 0.000803,
+      "text": "The R2 line is running well right now: 27 trains running, none 5 or more minutes late, and none cancelled.\n\nPlanned works until 14 December:\n- Between Sant Andreu and Mollet Sant Fost, R2 and R2 Nord are interrupted, with a road replacement service with stops at the intermediate stations.\n- Granollers Centre–Castelldefels trains start and end in Gavà.\n\nTo get alerts about your 07:37 train before you leave, you can save it with /viaje, which will warn you of anything affecting it.",
+      "failure": "F39 candidate: the trip is already saved (my_trips returned it), yet it suggests saving it. Not usable in the video until fixed and re-taken."
+    },
+    {
+      "at": "07:13",
+      "from": "bot",
+      "kind": "card-edit",
+      "text": "🚆 R2 25506 · Calafell 07:37 → Barcelona-Passeig de Gràcia 08:40\n⏱️ +6 min (sale ~07:43, llega ~08:46)\n🚧 Por obras de Adif en el entorno de Castelldefels, del 12 de noviembre al 14 de diciembre se modifica temporalmente el servicio de la línea R2. Los trenes Granollers Centre - Castelldefels iniciarán y finalizarán su recorrido en Gavà.\nSiguientes: 08:07 R2 · 08:37 R2\nActualizado 07:13 · datos de Renfe de hace 1 s"
+    },
+    {
+      "at": "07:13",
+      "from": "bot",
+      "kind": "warning",
+      "sound": true,
+      "latencyMs": 30322,
+      "text": "⏱️ Tu R2 de las 07:37 (Calafell → Barcelona-Passeig de Gràcia) va con al menos +6 min: salida ~07:43, llegada ~08:46."
+    },
+    {
+      "at": "07:14",
+      "from": "bot",
+      "kind": "card-edit",
+      "text": "🚆 R2 25506 · Calafell 07:37 → Barcelona-Passeig de Gràcia 08:40\n⏱️ +12 min (sale ~07:49, llega ~08:52)\n🚧 Por obras de Adif en el entorno de Castelldefels, del 12 de noviembre al 14 de diciembre se modifica temporalmente el servicio de la línea R2. Los trenes Granollers Centre - Castelldefels iniciarán y finalizarán su recorrido en Gavà.\nSiguientes: 08:07 R2 · 08:37 R2\nActualizado 07:14 · datos de Renfe de hace 0 s"
+    },
+    {
+      "at": "07:14",
+      "from": "bot",
+      "kind": "warning",
+      "sound": true,
+      "latencyMs": 30266,
+      "text": "⏱️ Tu R2 de las 07:37 (Calafell → Barcelona-Passeig de Gràcia) va con al menos +12 min: salida ~07:49, llegada ~08:52. (antes +6)"
+    },
+    {
+      "at": "07:14",
+      "from": "user",
+      "text": "quiero darle seguimiento a la R7 entre Fabra i Puig y Cerdanyola"
+    },
+    {
+      "at": "07:14",
+      "from": "bot",
+      "text": "¿Entre qué estaciones coges la R7? Por ejemplo: «de Gavà a Sants». Vigilo tu tramo, no la línea entera, para no avisarte de lo que no te afecta.",
+      "failure": "F40 candidate: the section was in the message (\"entre Fabra i Puig y Cerdanyola\") and was not read."
+    },
+    {
+      "at": "07:14",
+      "from": "user",
+      "text": "de Fabra i Puig a Cerdanyola del Vallès"
+    },
+    {
+      "at": "07:14",
+      "from": "bot",
+      "text": "Entre Barcelona Fabra i Puig y Cerdanyola del Vallès también pasa la R4, que te sirve igual. ¿Vigilo las dos? Así te aviso de lo que afecte a cualquier tren que puedas coger. Si solo coges una, dime cuál.",
+      "buttons": [
+        "Las dos (R4 y R7)",
+        "Solo la R7",
+        "Solo la R4"
+      ]
+    },
+    {
+      "at": "07:14",
+      "from": "user",
+      "tap": "Las dos (R4 y R7)"
+    },
+    {
+      "at": "07:14",
+      "from": "bot",
+      "text": "〰️ Barcelona Fabra i Puig ↔ Cerdanyola del Vallès. ¿A qué horas sueles viajar? Te aviso desde media hora antes.\nToca una opción o escríbelo: «de 7 a 9 y de 17 a 20», «por las mañanas».",
+      "buttons": [
+        "Mañanas (6–10)",
+        "Tardes (16–21)",
+        "Mañana y tarde",
+        "Todo el día"
+      ]
+    },
+    {
+      "at": "07:14",
+      "from": "user",
+      "tap": "Mañanas (6–10)"
+    },
+    {
+      "at": "07:14",
+      "from": "bot",
+      "text": "📅 ¿Qué días? Toca los días y «Guardar», o escríbelo: «de lunes a viernes», «todos menos el domingo».",
+      "buttons": [
+        "L",
+        "M",
+        "X",
+        "J",
+        "V",
+        "S",
+        "D",
+        "Lunes a viernes",
+        "Todos los días",
+        "Fines de semana"
+      ]
+    },
+    {
+      "at": "07:14",
+      "from": "user",
+      "tap": "Lunes a viernes"
+    },
+    {
+      "at": "07:14",
+      "from": "bot",
+      "text": "📝 Voy a vigilar:\n〰️ la R4/R7 entre Barcelona Fabra i Puig y Cerdanyola del Vallès (en los dos sentidos)\n🕐 de 6:00 a 10:00\n📅 de lunes a viernes\n\n⚠️ Ahora mismo en este tramo:\n🚧 Sin servicio ferroviario por obras en el entorno de Montcada Bifurcació. El trayecto entre Fabra i Puig y Montcada Bifurcació se realiza mediante los servicios de la línea R4. Servicio alternativo por carretera entre Cerdanyola del Vallès y Cerdanyola Universitat.\n\n¿Está bien? Toca «Sí», o dime qué cambio («de 8 a 10», «solo de lunes a jueves»)."
+    },
+    {
+      "at": "07:14",
+      "from": "user",
+      "tap": "Sí"
+    },
+    {
+      "at": "07:14",
+      "from": "bot",
+      "text": "✅ Vigilo la R4/R7 entre Barcelona Fabra i Puig y Cerdanyola del Vallès (en los dos sentidos), de 6:00 a 10:00, de lunes a viernes.\n\nTe avisaré con sonido si hay una incidencia en tu tramo, si los trenes van mal (retrasos de 10 min o más, cancelaciones) o si Renfe deja de dar datos en tiempo real. Media hora antes de cada franja te mando una tarjeta silenciosa con el estado del tramo y los próximos trenes.\n\n¿Algo no cuadra? Escríbeme los días («solo lunes y martes») o las horas («de 8 a 10») y lo cambio.",
+      "buttons": [
+        "📅 Cambiar días",
+        "🕐 Cambiar horas"
+      ]
+    },
+    {
+      "at": "07:15",
+      "from": "bot",
+      "kind": "card-edit",
+      "text": "🚆 R2 25506 · Calafell 07:37 → Barcelona-Passeig de Gràcia 08:40\n⚠️ Tiempo real de Renfe no disponible desde las 07:15\nSiguientes: 08:07 R2 · 08:37 R2\nActualizado 07:15 · sin datos de Renfe desde las 07:15"
+    },
+    {
+      "at": "07:16",
+      "from": "bot",
+      "kind": "card",
+      "silent": true,
+      "text": "〰️ R4/R7 · Barcelona Fabra i Puig ↔ Cerdanyola del Vallès · 6:00–10:00\n⚠️ Tiempo real de Renfe no disponible desde las 07:15: no puedo confirmar cómo va el tramo.\nFabra i Puig → Cerdanyola del Vallès: 07:30 · 07:45 · 08:00\nCerdanyola del Vallès → Fabra i Puig: 07:20 · 07:29 · 07:35\nActualizado 07:16 · sin datos de Renfe desde las 07:15"
+    },
+    {
+      "at": "07:16",
+      "from": "bot",
+      "kind": "warning",
+      "sound": true,
+      "latencyMs": 60450,
+      "text": "⚠️ Renfe no envía datos en tiempo real desde las 07:15: ahora no puedo saber si hay incidencias o retrasos en tu tramo (R4/R7 · Barcelona Fabra i Puig ↔ Cerdanyola del Vallès). Te aviso cuando vuelvan."
+    }
+  ],
+  "superseded_by": "telegram-take-2026-12-11-b.json (after fixing F39 and F40)"
+}

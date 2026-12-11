@@ -4,7 +4,7 @@
 
 > Unofficial. Not affiliated with Renfe or Rodalies de Catalunya. Data: Renfe's open GTFS and GTFS-RT feeds.
 
-Status (11 Dec 2026): works end to end on Pablo's own Telegram; not yet launched to other commuters. The core is published on npm, and an MCP server built on it is being prepared for reforma-digital. Part of a one-week build sprint whose lead skill is **observability and live debugging of an agent with real users**.
+Status (12 Dec 2026): works end to end on Pablo's own Telegram; not yet launched to other commuters. The same tools run as an MCP server for any agent (`packages/mcp`), and a hosted one is being proposed to reforma-digital. Part of a one-week build sprint whose lead skill is **observability and live debugging of an agent with real users**.
 
 ---
 
@@ -23,6 +23,16 @@ Rodalies commuters hear about incidents late, through notices written for the wh
 | **Honest when blind** | If Renfe's feed is down or stale the bot says "no disponible desde HH:MM", never "no incidents". |
 | **Feedback** | Use `/feedback` to report a problem, suggest an improvement or share what helped. Review the message and tap «Enviar comentario». |
 | **Privacy** | Stores a Telegram id, saved trips and feedback. Traces use a random pseudonym. `/borrar` deletes the account, trips and feedback from the bot database. |
+
+## Ask from any agent (MCP)
+
+The bot's tools also run as a local MCP server, so Claude Code, Claude Desktop or any MCP client can ask about Rodalies:
+
+```bash
+claude mcp add rodalies -- npx -y @rodalies-radar/mcp
+```
+
+Five read-only tools (`find_station`, `departures`, `plan_journey`, `line_status`, `line_alerts`) over the same tested code as the bot. Gentle with Renfe: the timetable is downloaded once a day, live feeds at most every 30 s. Why a server here as well as in reforma-digital: [ADR-0010](docs/adr/0010-own-stdio-mcp-server.md). Package README: [`packages/mcp`](packages/mcp/README.md).
 
 ## How it works
 
@@ -71,11 +81,25 @@ pnpm ask "próximos trenes de Gavà a Sants"   # one real agent turn from the te
 pnpm eval                     # eval cases against the real model (paid, ~$0.002)
 ```
 
+Demo and QA (no real users touched):
+
+```bash
+pnpm demo --reset             # whole server on a separate demo bot + database, shifted clock, scripted feed
+pnpm demo:stats               # real numbers: feed reliability, alerts judged with the warnings' relevance rule
+pnpm qa                       # scripted commuters on a pinned timetable (data/qa/), no model calls
+```
+
 Set a random `FEEDBACK_ADMIN_TOKEN` in the server's `.env`, start the server, and enter the token under **Feedback de Telegram** in the dashboard. The inbox shows confirmed comments newest first. Collecting comments works independently of the token. Use the local dashboard or HTTPS when accessing the inbox remotely.
+
+## The demo video
+
+Made as code with [Remotion](https://www.remotion.dev) in `apps/video`, and every text in it comes from the real system: two takes of the script on real Telegram (`pnpm demo`: the unmodified bot, watcher and agent on a scripted feed with Renfe's real alerts), a real Claude Code session with the MCP server on Renfe's live feeds, and the numbers from `pnpm demo:stats`. The takes are in `apps/video/data/`. The takes found three real failures (F39–F41), fixed and retaken before the final cut. `pnpm --filter @rodalies-radar/video render` builds the MP4.
 
 ## Layout
 
 - `packages/core`: feeds, timetable, journeys, relevance and warning policy, agent tools (pure).
+- `packages/mcp`: the MCP server over stdio, on core.
 - `apps/server`: Fastify API, grammY bot, Drizzle + Postgres, poller, watcher, agent loop, tracing, evals.
 - `apps/web`: the dashboard (Vite + React).
+- `apps/video`: the demo video (Remotion), with the real takes it is built from.
 - `docs/adr`: lasting decisions. `FAILURES.md`: every real failure and its fix.

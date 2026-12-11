@@ -1,0 +1,44 @@
+{
+  "about": "Real Claude Code session (claude -p, headless, Claude Code 2.1.332) with @rodalies-radar/mcp 0.1.0 (packed tarball, core 0.1.4 from npm) reading pnpm demo's feed: Fri 11 Dec 2026 07:12 demo clock, train 25506 at +12. Verbatim from the stream-json transcript (raw copy kept in the private repo). Shows F41 (alert lines cut to 6): re-take after the fix.",
+  "question": "¿Hay incidencias en la R2 entre Gavà y Sants? ¿Y cuándo sale el próximo tren?",
+  "events": [
+    {
+      "kind": "tool_call",
+      "tool": "line_alerts",
+      "input": {
+        "line": "R2",
+        "from": "Gavà",
+        "to": "Sants"
+      }
+    },
+    {
+      "kind": "tool_call",
+      "tool": "departures",
+      "input": {
+        "from": "Gavà",
+        "to": "Sants",
+        "line": "R2"
+      }
+    },
+    {
+      "kind": "tool_result",
+      "text": "{\n  \"line\": \"R2\",\n  \"from\": \"Gavà\",\n  \"to\": \"Barcelona-Sants\",\n  \"lines_on_section\": [\n    \"R2\"\n  ],\n  \"feed\": {\n    \"live_data\": \"ok\",\n    \"age_sec\": 1\n  },\n  \"live_total\": 0,\n  \"live\": [],\n  \"planned_total\": 1,\n  \"planned\": [\n    {\n      \"kind\": \"planned\",\n      \"lines\": [\n        \"R1\",\n        \"R11\",\n        \"R13\",\n        \"R14\",\n        \"R15\",\n        \"R16\"\n      ],\n      \"text\": \"Por obras de Adif en el entorno de Castelldefels, del 12 de noviembre al 14 de diciembre se modifica temporalmente el servicio de la línea R2. Los trenes Granollers Centre - Castelldefels iniciarán y finalizarán su recorrido en Gavà.\"\n    }\n  ]\n}\nSource: Renfe open data (data.renfe.com): Cercanías timetable (GTFS) and real-time alerts and trip updates (GTFS-RT), licence CC BY 4.0 (creativecommons.org/licenses/by/4.0). Credit it when using the data. Processed with @rodalies-radar/core; unofficial server, not affiliated with Renfe or Rodalies de Catalunya."
+    },
+    {
+      "kind": "tool_result",
+      "text": "{\n  \"from\": \"Gavà\",\n  \"to\": \"Barcelona-Sants\",\n  \"day\": \"2026-12-11 Fri\",\n  \"covers\": {\n    \"after\": \"07:12\",\n    \"lines\": [\n      \"R2\"\n    ]\n  },\n  \"total\": 91,\n  \"shown\": \"next 4 of 91\",\n  \"more_before\": true,\n  \"more_after\": false,\n  \"service_ends\": {\n    \"last\": \"22:43\"\n  },\n  \"feed\": {\n    \"live_data\": \"ok\",\n    \"age_sec\": 1\n  },\n  \"gap_range_min\": {\n    \"min\": 4,\n    \"max\": 19\n  },\n  \"trains\": [\n    {\n      \"line\": \"R2\",\n      \"train\": \"25500\",\n      \"towards\": \"Barcelona Estació de França\",\n      \"departs\": \"07:12\",\n      \"arrives\": \"07:31\",\n      \"to\": \"Barcelona-Sants\",\n      \"live\": \"on time\"\n    },\n    {\n      \"line\": \"R2\",\n      \"train\": \"25562\",\n      \"towards\": \"Barcelona Estació de França\",\n      \"departs\": \"07:17\",\n      \"arrives\": \"07:34\",\n      \"to\": \"Barcelona-Sants\",\n      \"live\": \"on time\"\n    },\n    {\n      \"line\": \"R2\",\n      \"train\": \"28564\",\n      \"towards\": \"Barcelona Sant Andreu\",\n      \"departs\": \"07:29\",\n      \"arrives\": \"07:48\",\n      \"to\": \"Barcelona-Sants\",\n      \"live\": \"on time\"\n    },\n    {\n      \"line\": \"R2\",\n      \"train\": \"28254\",\n      \"towards\": \"Barcelona Estació de França\",\n      \"departs\": \"07:33\",\n      \"arrives\": \"07:52\",\n      \"to\": \"Barcelona-Sants\",\n      \"live\": \"on time\"\n    }\n  ],\n  \"by_line\": [\n    {\n      \"line\": \"R2\",\n      \"towards\": \"Barcelona Estació de França / Barcelona Sant Andreu\",\n      \"trains\": 91,\n      \"first\": \"07:12\",\n      \"last\": \"22:43\",\n      \"gap_range_min\": {\n        \"min\": 4,\n        \"max\": 19\n      }\n    }\n  ],\n  \"alerts\": [\n    {\n      \"kind\": \"planned\",\n      \"lines\": [\n        \"R1\",\n        \"R11\",\n        \"R13\",\n        \"R14\",\n        \"R15\",\n        \"R16\"\n      ],\n      \"text\": \"Por obras de Adif en el entorno de Castelldefels, del 12 de noviembre al 14 de diciembre se modifica temporalmente el servicio de la línea R2. Los trenes Granollers Centre - Castelldefels iniciarán y finalizarán su recorrido en Gavà.\"\n    }\n  ]\n}\nSource: Renfe open data (data.renfe.com): Cercanías timetable (GTFS) and real-time alerts and trip updates (GTFS-RT), licence CC BY 4.0 (creativecommons.org/licenses/by/4.0). Credit it when using the data. Processed with @rodalies-radar/core; unofficial server, not affiliated with Renfe or Rodalies de Catalunya."
+    },
+    {
+      "kind": "answer",
+      "text": "**Incidencias:** ahora mismo no hay ninguna incidencia en directo en la R2 entre Gavà y Sants. Los datos en tiempo real funcionan con normalidad.\n\nSí hay **obras programadas** de Adif cerca de Castelldefels hasta el **14 de diciembre**. Durante ese tiempo, los trenes Granollers Centre – Castelldefels empiezan y terminan en Gavà. Tu trayecto desde Gavà hacia Sants no se ve afectado. Renfe ha etiquetado este aviso con las líneas R1/R11–R16, pero el texto habla de la R2.\n\n**Próximos trenes de Gavà a Barcelona-Sants (R2):**\n\n| Sale | Llega a Sants | Destino final | Estado |\n|---|---|---|---|\n| **07:12** | 07:31 | Estació de França | En hora |\n| 07:17 | 07:34 | Estació de França | En hora |\n| 07:29 | 07:48 | Sant Andreu | En hora |\n| 07:33 | 07:52 | Estació de França | En hora |\n\nEl próximo sale **a las 07:12**, que es prácticamente ahora. Si lo pierdes, el de las 07:17 llega a Sants solo 3 minutos más tarde. Hoy pasa un tren cada 4–19 minutos, y el último sale a las 22:43.\n\n*Fuente: datos abiertos de Renfe (CC BY 4.0), a través de un servidor no oficial.*"
+    }
+  ],
+  "meta": {
+    "model": "claude-opus-5-5",
+    "durationMs": 12602,
+    "apiMs": 9536,
+    "turns": 4,
+    "reportedCostUsd": 0.3758758
+  },
+  "superseded_note": "Retaken on 12 Dec 00:xx with core 0.1.5 (F41 fixed: lines \"all\"). That retake is not usable either: past midnight Claude Code knows the real date (Sat 12) while the demo feed says Fri 11 07:12, and the answer hedges between both. The MCP scene must be recorded with the demo clock on the real date, or live on a real weekday morning. Raw transcripts are in the private repo."
+}
