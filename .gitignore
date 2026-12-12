@@ -22,3 +22,6 @@ runs/
 
 # Rendered video
 apps/video/out/
+
+# Licensed music (Pixabay: no standalone redistribution)
+apps/video/public/music/

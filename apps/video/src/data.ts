@@ -28,6 +28,10 @@ export const CARD_PLUS12 =
   '🚆 R2 25506 · Calafell 07:37 → Barcelona-Passeig de Gràcia 08:40\n⏱️ +12 min (sale ~07:49, llega ~08:52)\n🚧 Por obras de Adif en el entorno de Castelldefels, del 12 de noviembre al 14 de diciembre se modifica temporalmente el servicio de la línea R2. Los trenes Granollers Centre - Castelldefels iniciarán y finalizarán su recorrido en Gavà.\nSiguientes: 08:07 R2 · 08:37 R2';
 export const WARN_PLUS6 = bot((e) => e.kind === 'warning' && !!e.text?.includes('+6 min'));
 export const WARN_PLUS12 = bot((e) => e.kind === 'warning' && !!e.text?.includes('+12 min'));
+/** The trip card when Renfe's real-time feed stops answering (same take, phase 4). */
+export const CARD_DOWN = bot(
+  (e) => e.kind === 'card-edit' && !!e.text?.startsWith('🚆') && e.text.includes('no disponible'),
+);
 /** Detection → send, logged by the watcher for both delay warnings in the take. */
 export const WARN_LATENCY_S = 30;
 
@@ -40,6 +44,12 @@ export const AGENT = (['plan_journey', 'departures', 'my_trips'] as const).map((
     .find((e) => e.from === 'user' && e.text)!;
   return { tool, tools: a.tools!, ms: a.ms!, question: q.text!, answer: a.text! };
 });
+
+/** First sentence of a text (Renfe alerts and agent answers are long; the video shows the lead). */
+export const lead = (text: string) => text.split(/(?<=\.)\s/)[0]!;
+
+/** Set to the bot's @username once it is deployed: the close then invites to try it on Telegram. */
+export const TELEGRAM_BOT: string | null = null;
 
 export const R7_FOLLOW = 'quiero darle seguimiento a la R7 entre Fabra i Puig y Cerdanyola';
 export const R7_BOTH = bot((e) => !!e.text?.startsWith('Entre Barcelona Fabra i Puig'));
