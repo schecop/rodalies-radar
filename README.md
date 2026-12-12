@@ -93,7 +93,7 @@ Set a random `FEEDBACK_ADMIN_TOKEN` in the server's `.env`, start the server, an
 
 ## The demo video
 
-Made as code with [Remotion](https://www.remotion.dev) in `apps/video`, and every text in it comes from the real system: two takes of the script on real Telegram (`pnpm demo`: the unmodified bot, watcher and agent on a scripted feed with Renfe's real alerts), a real Claude Code session with the MCP server on Renfe's live feeds, and the numbers from `pnpm demo:stats`. The takes are in `apps/video/data/`. The takes found three real failures (F39–F41), fixed and retaken before the final cut. `pnpm --filter @rodalies-radar/video render` builds the MP4.
+Made as code with [Remotion](https://www.remotion.dev) in `apps/video`, and every text in it comes from the real system: two takes of the script on real Telegram (`pnpm demo`: the unmodified bot, watcher and agent on a scripted feed with Renfe's real alerts), a real Claude Code session with the MCP server on Renfe's live feeds, and the numbers from `pnpm demo:stats`. The takes are in `apps/video/data/`. The takes found three real failures (F39–F41), fixed and retaken before the final cut. The cut was then reworked from two rounds of cold-viewer reviews (six simulated first-time viewers, from a commuter to an engineering manager): it opens on the warning, follows one traveller, and enlarges every message that matters. `pnpm --filter @rodalies-radar/video render` builds the 16:9 MP4 and `render:vertical` the 9:16 one. The music is licensed separately and is not in the repo: without it the video renders silent.
 
 ## Layout
 
