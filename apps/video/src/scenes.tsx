@@ -869,7 +869,7 @@ export function Close() {
         >
           {TELEGRAM_BOT
             ? 'Código abierto: github.com/schecop/rodalies-radar'
-            : 'Código abierto, con sus pruebas y sus fallos reales documentados.'}
+            : '¿Algo falla? Envía /feedback en Telegram. Lo lee el equipo.'}
         </div>
         <div
           style={{
