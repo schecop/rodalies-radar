@@ -8,7 +8,8 @@ import { renderStill, selectComposition } from '@remotion/renderer';
 
 const frames = process.argv.slice(2).map(Number);
 const serveUrl = await bundle({ entryPoint: path.resolve('src/index.ts') });
-const composition = await selectComposition({ serveUrl, id: 'RodaliesRadar' });
+const id = process.env.COMP ?? 'RodaliesRadar';
+const composition = await selectComposition({ serveUrl, id });
 mkdirSync('out/frames', { recursive: true });
 for (const frame of frames) {
   const output = `out/frames/f${String(frame).padStart(4, '0')}.png`;

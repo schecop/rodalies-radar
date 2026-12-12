@@ -7,7 +7,8 @@
     "studio": "remotion studio src/index.ts",
     "render": "remotion render src/index.ts RodaliesRadar out/rodalies-radar.mp4",
     "still": "remotion still src/index.ts RodaliesRadar",
-    "frames": "node scripts/frames.mjs"
+    "frames": "node scripts/frames.mjs",
+    "render:vertical": "remotion render src/index.ts RodaliesRadarVertical out/rodalies-radar-vertical.mp4"
   },
   "dependencies": {
     "@remotion/cli": "4.0.546",

@@ -6,7 +6,7 @@
  * Frame numbers are relative to each scene's Sequence.
  */
 import type { ReactNode } from 'react';
-import { AbsoluteFill, Img, staticFile, useCurrentFrame } from 'remotion';
+import { AbsoluteFill, Img, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
 import {
   AFFECTS_ID,
   AGENT,
@@ -37,6 +37,12 @@ import {
   useSpring,
 } from './ui.tsx';
 
+/** True in the vertical (9:16) composition: same scenes and timing, stacked layout. */
+function useV() {
+  const { width, height } = useVideoConfig();
+  return height > width;
+}
+
 function Fade({ children, dur, bg }: { children: ReactNode; dur: number; bg: string }) {
   const f = useCurrentFrame();
   const o = Math.min(ease(f, 0, 6), ease(f, dur - 6, dur, 1, 0));
@@ -48,14 +54,15 @@ function Fade({ children, dur, bg }: { children: ReactNode; dur: number; bg: str
 }
 
 /** The phone on the left of every Telegram scene. */
-function PhoneSlot({ children }: { children: ReactNode }) {
+function PhoneSlot({ children, vTop = 690 }: { children: ReactNode; vTop?: number }) {
+  const v = useV();
   return (
     <div
       style={{
         position: 'absolute',
-        left: 200,
-        top: 28,
-        transform: 'scale(0.82)',
+        left: v ? 315 : 200,
+        top: v ? vTop : 28,
+        transform: v ? 'scale(0.75)' : 'scale(0.82)',
         transformOrigin: 'top left',
       }}
     >
@@ -66,8 +73,16 @@ function PhoneSlot({ children }: { children: ReactNode }) {
 
 /** Step label + headline on the right of the phone. */
 function Copy({ step, top, bottom }: { step?: string; top: string; bottom: string }) {
+  const v = useV();
   return (
-    <div style={{ position: 'absolute', left: 820, top: 130, width: 1020 }}>
+    <div
+      style={{
+        position: 'absolute',
+        left: v ? 70 : 820,
+        top: v ? 100 : 130,
+        width: v ? 940 : 1020,
+      }}
+    >
       {step ? (
         <div
           style={{
@@ -81,7 +96,7 @@ function Copy({ step, top, bottom }: { step?: string; top: string; bottom: strin
           {step}
         </div>
       ) : null}
-      <Title key={top} size={76}>
+      <Title key={top} size={v ? 74 : 76}>
         {top}
         <br />
         <span style={{ color: C.turquoise }}>{bottom}</span>
@@ -100,8 +115,12 @@ function Zoom({
   children: ReactNode;
   top?: number;
 }) {
+  const v = useV();
   return (
-    <FloatCard start={start} style={{ left: 820, top, width: 960, padding: '30px 38px' }}>
+    <FloatCard
+      start={start}
+      style={{ left: v ? 60 : 820, top: v ? 380 : top, width: 960, padding: '30px 38px' }}
+    >
       {children}
     </FloatCard>
   );
@@ -111,13 +130,21 @@ function Zoom({
 export const HOOK = 150;
 export function Hook() {
   const f = useCurrentFrame();
+  const v = useV();
   return (
     <Fade dur={HOOK} bg={C.navy}>
-      <PhoneSlot>
+      <PhoneSlot vTop={820}>
         <LockScreen notifyAt={6} />
       </PhoneSlot>
-      <div style={{ position: 'absolute', left: 820, top: 170, width: 1020 }}>
-        <Title size={90}>Tu tren de las 7:37 sale 12 minutos tarde.</Title>
+      <div
+        style={{
+          position: 'absolute',
+          left: v ? 70 : 820,
+          top: v ? 110 : 170,
+          width: v ? 940 : 1020,
+        }}
+      >
+        <Title size={v ? 84 : 90}>Tu tren de las 7:37 sale 12 minutos tarde.</Title>
         {f > 18 ? (
           <Title size={66} color={C.turquoise} style={{ marginTop: 26 }}>
             Son las 07:14. Aún estás en casa.
@@ -129,7 +156,7 @@ export function Hook() {
               display: 'flex',
               alignItems: 'center',
               gap: 22,
-              marginTop: 70,
+              marginTop: v ? 44 : 70,
               opacity: ease(f, 45, 57),
               color: C.white,
             }}
@@ -246,9 +273,10 @@ export function Pain() {
   const f = useCurrentFrame();
   const shown = Math.min(ALERTS.length, Math.floor(ease(f, 4, 34, 0, ALERTS.length + 0.99)));
   const dimAt = 52;
+  const v = useV();
   return (
     <Fade dur={PAIN} bg={C.paper}>
-      <div style={{ position: 'absolute', left: 90, top: 60 }}>
+      <div style={{ position: 'absolute', left: v ? 70 : 90, top: v ? 110 : 60, right: 70 }}>
         <Title color={C.ink} size={72}>
           Renfe publica {ALERTS.length} avisos para toda la red.
         </Title>
@@ -261,12 +289,12 @@ export function Pain() {
       <div
         style={{
           position: 'absolute',
-          left: 90,
-          right: 90,
-          top: 290,
+          left: v ? 50 : 90,
+          right: v ? 50 : 90,
+          top: v ? 520 : 290,
           display: 'grid',
           gridTemplateColumns: 'repeat(3, 1fr)',
-          gap: 22,
+          gap: v ? 16 : 22,
         }}
       >
         {ALERTS.slice(0, shown).map((a, i) => {
@@ -279,11 +307,11 @@ export function Pain() {
               style={{
                 background: C.white,
                 borderRadius: 20,
-                padding: '20px 24px',
-                fontSize: 22,
+                padding: v ? '16px 16px' : '20px 24px',
+                fontSize: v ? 19 : 22,
                 lineHeight: 1.35,
                 color: C.ink,
-                height: 210,
+                height: v ? 340 : 210,
                 overflow: 'hidden',
                 opacity: dim ? 0.15 : pop,
                 transform: `translateY(${(1 - pop) * 30}px) scale(${mine && f > dimAt ? 1.06 : 1})`,
@@ -314,7 +342,16 @@ export function Pain() {
           );
         })}
       </div>
-      <div style={{ position: 'absolute', left: 90, bottom: 34, fontSize: 22, color: C.inkSoft }}>
+      <div
+        style={{
+          position: 'absolute',
+          left: v ? 70 : 90,
+          right: 70,
+          bottom: v ? 90 : 34,
+          fontSize: v ? 26 : 22,
+          color: C.inkSoft,
+        }}
+      >
         Avisos reales de Renfe, 11 dic 2026. Viaje: Calafell → Passeig de Gràcia.
       </div>
     </Fade>
@@ -396,6 +433,7 @@ export const ASK = 150;
 export function Ask() {
   const a = AGENT[0]!;
   const f = useCurrentFrame();
+  const v = useV();
   return (
     <Fade dur={ASK} bg={C.navy}>
       <PhoneSlot>
@@ -425,8 +463,8 @@ export function Ask() {
         <div
           style={{
             position: 'absolute',
-            left: 820,
-            top: 850,
+            left: v ? 70 : 820,
+            top: v ? 1690 : 850,
             fontSize: 36,
             fontWeight: 700,
             color: C.white,
@@ -451,10 +489,18 @@ export function Proof() {
   const phase = f < 100 ? 0 : 1;
   const red = ease(f, 12, 36);
   const green = ease(f, 108, 132);
+  const v = useV();
   return (
     <Fade dur={PROOF} bg={C.paper}>
-      <div style={{ position: 'absolute', left: 110, top: 60, width: 1700 }}>
-        <Title key={phase} color={C.ink} size={66}>
+      <div
+        style={{
+          position: 'absolute',
+          left: v ? 70 : 110,
+          top: v ? 110 : 60,
+          width: v ? 940 : 1700,
+        }}
+      >
+        <Title key={phase} color={C.ink} size={v ? 72 : 66}>
           {phase === 0 ? (
             <>
               ¿Cómo lo sabe? <span style={{ color: C.red }}>Lee dónde es cada aviso.</span>
@@ -470,9 +516,9 @@ export function Proof() {
         key={`alert${phase}`}
         style={{
           position: 'absolute',
-          left: 110,
-          top: 190,
-          width: 1700,
+          left: v ? 70 : 110,
+          top: v ? 360 : 190,
+          width: v ? 940 : 1700,
           background: C.white,
           borderRadius: 20,
           padding: '22px 28px',
@@ -481,16 +527,22 @@ export function Proof() {
           lineHeight: 1.35,
           boxShadow: '0 10px 30px rgba(10,16,80,0.08)',
           display: 'flex',
-          gap: 18,
-          alignItems: 'center',
+          flexDirection: v ? 'column' : 'row',
+          gap: v ? 8 : 18,
+          alignItems: v ? 'flex-start' : 'center',
         }}
       >
         <span style={{ fontSize: 22, color: C.inkSoft, whiteSpace: 'nowrap' }}>Aviso de Renfe</span>
         <span>«{lead(phase === 0 ? r7Alert.text : castell.text)}»</span>
       </div>
-      <svg width={1920} height={520} style={{ position: 'absolute', top: 360, left: 0 }}>
+      <svg
+        width={v ? 1080 : 1920}
+        height={v ? 760 : 520}
+        style={{ position: 'absolute', top: v ? 640 : 360, left: 0 }}
+      >
         <LineDiagram
-          y={110}
+          v={v}
+          y={v ? 170 : 110}
           stations={R2}
           label="Tu viaje · R2"
           hi={phase === 1 ? [0, 5] : null}
@@ -499,7 +551,8 @@ export function Proof() {
           mark={phase === 1 ? 2 : null}
         />
         <LineDiagram
-          y={330}
+          v={v}
+          y={v ? 520 : 330}
           stations={R7}
           label="R7"
           hi={[0, 3]}
@@ -509,12 +562,12 @@ export function Proof() {
         />
       </svg>
       {phase === 0 ? (
-        <FloatCard start={40} style={{ right: 110, bottom: 50 }}>
+        <FloatCard start={40} style={{ right: v ? 70 : 110, bottom: v ? 140 : 50 }}>
           <div style={{ fontSize: 30, color: C.inkSoft }}>Es en la R7, no en tu viaje</div>
           <div style={{ fontSize: 56, fontWeight: 800 }}>No te molesta.</div>
         </FloatCard>
       ) : (
-        <FloatCard start={135} style={{ right: 110, bottom: 50 }}>
+        <FloatCard start={135} style={{ right: v ? 70 : 110, bottom: v ? 140 : 50 }}>
           <div style={{ fontSize: 30, color: C.inkSoft }}>Castelldefels está en tu viaje</div>
           <div style={{ fontSize: 56, fontWeight: 800 }}>Te avisa.</div>
         </FloatCard>
@@ -524,6 +577,7 @@ export function Proof() {
 }
 
 function LineDiagram({
+  v,
   y,
   stations,
   label,
@@ -532,6 +586,7 @@ function LineDiagram({
   hiT,
   mark,
 }: {
+  v: boolean;
   y: number;
   stations: string[];
   label: string;
@@ -540,12 +595,13 @@ function LineDiagram({
   hiT: number;
   mark: number | null;
 }) {
-  const x0 = 420;
-  const x1 = 1640;
+  const x0 = v ? 140 : 420;
+  const x1 = v ? 900 : 1640;
+  const labelY = (i: number) => (v && i % 2 === 1 ? y - 46 : y + 66);
   const x = (i: number) => x0 + ((x1 - x0) * i) / (stations.length - 1);
   return (
     <g fontFamily={FONT}>
-      <text x={110} y={y + 12} fontSize={38} fontWeight={800} fill={C.ink}>
+      <text x={v ? 70 : 110} y={v ? y - 120 : y + 12} fontSize={38} fontWeight={800} fill={C.ink}>
         {label}
       </text>
       <line
@@ -581,8 +637,8 @@ function LineDiagram({
           />
           <text
             x={x(i)}
-            y={y + 66}
-            fontSize={32}
+            y={labelY(i)}
+            fontSize={v ? 28 : 32}
             fontWeight={mark === i ? 800 : 500}
             textAnchor="middle"
             fill={C.ink}
@@ -600,10 +656,18 @@ export const HONEST = 150;
 export function Honest() {
   const f = useCurrentFrame();
   const [title, status] = CARD_DOWN.split('\n');
+  const v = useV();
   return (
     <Fade dur={HONEST} bg={C.navy}>
-      <div style={{ position: 'absolute', left: 110, top: 110, width: 1700 }}>
-        <Title size={76}>
+      <div
+        style={{
+          position: 'absolute',
+          left: v ? 70 : 110,
+          top: v ? 140 : 110,
+          width: v ? 940 : 1700,
+        }}
+      >
+        <Title size={v ? 72 : 76}>
           ¿Y si Renfe deja de dar datos?
           <br />
           <span style={{ color: C.turquoise }}>Te lo dice. Nunca un falso «todo en hora».</span>
@@ -612,9 +676,9 @@ export function Honest() {
       <div
         style={{
           position: 'absolute',
-          left: 110,
-          top: 430,
-          width: 1300,
+          left: v ? 70 : 110,
+          top: v ? 760 : 430,
+          width: v ? 940 : 1300,
           background: C.tgBubble,
           color: C.white,
           borderRadius: 34,
@@ -633,8 +697,9 @@ export function Honest() {
         <div
           style={{
             position: 'absolute',
-            left: 110,
-            bottom: 90,
+            left: v ? 70 : 110,
+            right: v ? 70 : 110,
+            bottom: v ? 220 : 90,
             fontSize: 38,
             fontWeight: 600,
             color: 'rgba(255,255,255,0.85)',
@@ -655,14 +720,15 @@ export function McpScene() {
   const f = useCurrentFrame();
   const qChars = Math.floor(ease(f, 10, 50, 0, MCP.question.length));
   const callsAt = 58;
+  const v = useV();
   return (
     <Fade dur={MCP_DUR} bg={C.navy}>
       <div
         style={{
           position: 'absolute',
-          left: 90,
-          top: 300,
-          width: 1060,
+          left: v ? 50 : 90,
+          top: v ? 520 : 300,
+          width: v ? 980 : 1060,
           background: C.term,
           borderRadius: 24,
           boxShadow: '0 40px 100px rgba(0,0,0,0.5)',
@@ -704,14 +770,24 @@ export function McpScene() {
           ) : null,
         )}
       </div>
-      <div style={{ position: 'absolute', left: 90, top: 90, width: 1700 }}>
+      <div
+        style={{
+          position: 'absolute',
+          left: v ? 70 : 90,
+          top: v ? 120 : 90,
+          width: v ? 940 : 1700,
+        }}
+      >
         <Title size={76}>
           Y si programas: también en Claude
           <br />
           <span style={{ color: C.turquoise }}>y otros asistentes de IA.</span>
         </Title>
       </div>
-      <FloatCard start={96} style={{ left: 1190, top: 340, width: 660 }}>
+      <FloatCard
+        start={96}
+        style={{ left: v ? 160 : 1190, top: v ? 1070 : 340, width: v ? 760 : 660 }}
+      >
         <div style={{ fontSize: 28, color: C.inkSoft }}>Lunes · Gavà → Sants · R2</div>
         <div style={{ fontSize: 76, fontWeight: 800, marginTop: 4, whiteSpace: 'nowrap' }}>
           07:47 → 08:04
@@ -724,9 +800,9 @@ export function McpScene() {
         <div
           style={{
             position: 'absolute',
-            left: 1200,
-            top: 600,
-            width: 620,
+            left: v ? 70 : 1200,
+            top: v ? 1420 : 600,
+            width: v ? 940 : 620,
             fontSize: 28,
             color: 'rgba(255,255,255,0.8)',
             lineHeight: 1.4,
@@ -747,6 +823,7 @@ export function McpScene() {
 export const CLOSE = 150;
 export function Close() {
   const f = useCurrentFrame();
+  const v = useV();
   return (
     <Fade dur={CLOSE} bg={C.navy}>
       <AbsoluteFill
@@ -762,7 +839,7 @@ export function Close() {
         <div style={{ fontSize: 110, fontWeight: 800, letterSpacing: -3, marginTop: 26 }}>
           Rodalies Radar
         </div>
-        <div style={{ fontSize: 44, fontWeight: 600, marginTop: 6, opacity: 0.92 }}>
+        <div style={{ fontSize: 44, fontWeight: 600, marginTop: 6, opacity: 0.92, maxWidth: 940 }}>
           Te avisa de tu tren antes de salir de casa.
         </div>
         <div
@@ -772,7 +849,7 @@ export function Close() {
             color: C.ink,
             borderRadius: 22,
             padding: '20px 36px',
-            fontSize: 44,
+            fontSize: v ? 38 : 44,
             fontWeight: 800,
             opacity: ease(f, 20, 32),
             transform: `scale(${0.94 + 0.06 * ease(f, 20, 32)})`,
@@ -786,12 +863,22 @@ export function Close() {
             </>
           )}
         </div>
-        <div style={{ fontSize: 30, marginTop: 20, opacity: ease(f, 30, 42) * 0.85 }}>
+        <div
+          style={{ fontSize: 30, marginTop: 20, opacity: ease(f, 30, 42) * 0.85, maxWidth: 900 }}
+        >
           {TELEGRAM_BOT
             ? 'Código abierto: github.com/schecop/rodalies-radar'
             : 'Código abierto, con sus pruebas y sus fallos reales documentados.'}
         </div>
-        <div style={{ position: 'absolute', bottom: 60, fontSize: 28, opacity: 0.75 }}>
+        <div
+          style={{
+            position: 'absolute',
+            bottom: v ? 120 : 60,
+            fontSize: 28,
+            opacity: 0.75,
+            maxWidth: 940,
+          }}
+        >
           Proyecto independiente, no oficial. Sin relación con Renfe ni con Rodalies de Catalunya.
         </div>
       </AbsoluteFill>

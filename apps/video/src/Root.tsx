@@ -64,13 +64,24 @@ function Video() {
 
 export function Root() {
   return (
-    <Composition
-      id="RodaliesRadar"
-      component={Video}
-      durationInFrames={TOTAL}
-      fps={FPS}
-      width={W}
-      height={H}
-    />
+    <>
+      <Composition
+        id="RodaliesRadar"
+        component={Video}
+        durationInFrames={TOTAL}
+        fps={FPS}
+        width={W}
+        height={H}
+      />
+      {/* 9:16 for Reels, Shorts and phones: same scenes and timing, stacked layout. */}
+      <Composition
+        id="RodaliesRadarVertical"
+        component={Video}
+        durationInFrames={TOTAL}
+        fps={FPS}
+        width={H}
+        height={W}
+      />
+    </>
   );
 }
