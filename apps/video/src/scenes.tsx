@@ -714,7 +714,7 @@ export function Honest() {
   );
 }
 
-// ── 8 · También en tu asistente de IA (MCP) ───────────────────────────────────────────────────
+// ── 8 · También se integra con tu asistente de IA (MCP) ───────────────────────────────────────────────────
 export const MCP_DUR = 165;
 export function McpScene() {
   const f = useCurrentFrame();
@@ -779,9 +779,9 @@ export function McpScene() {
         }}
       >
         <Title size={76}>
-          Y si programas: también en Claude
+          También se integra
           <br />
-          <span style={{ color: C.turquoise }}>y otros asistentes de IA.</span>
+          <span style={{ color: C.turquoise }}>con tu asistente de IA.</span>
         </Title>
       </div>
       <FloatCard
@@ -809,7 +809,8 @@ export function McpScene() {
             opacity: ease(f, 120, 132),
           }}
         >
-          Las mismas herramientas que el bot, como servidor MCP abierto:
+          Claude y otros asistentes consultan Rodalies con las mismas herramientas que el bot
+          (servidor MCP abierto):
           <div style={{ fontFamily: MONO, color: C.turquoise, marginTop: 8, fontSize: 26 }}>
             npx @rodalies-radar/mcp
           </div>
