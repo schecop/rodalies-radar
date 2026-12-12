@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 800" width="1120" height="800" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<title id="t">How Rodalies Radar works</title>
+<desc id="d">Three flows. One: Renfe real-time feeds are polled every 30 seconds, diffed, confirmed and filtered by relevance, with no model, into a silent Telegram card and warnings. Two: Renfe's nightly timetable is compared with yesterday's and users whose train changes get an advance notice. Three: a question goes to an agent loop that calls five tools over the timetable and live state, and the same tools run as an MCP server. Everything is traced to Langfuse and stored in Postgres for the dashboard.</desc>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7b8494"/></marker>
+<marker id="as" viewBox="0 0 10 10" refX="1.5" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M10,0 L0,5 L10,10 z" fill="#7b8494"/></marker>
+<marker id="ap" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#6d28d9"/></marker>
+</defs>
+<rect width="1120" height="800" rx="22" fill="#f6f7f9"/>
+<text x="40" y="46" font-size="26" font-weight="800" fill="#1c1f26">How Rodalies Radar works</text>
+<text x="40" y="70" font-size="14" fill="#5b6270">Three flows share one tested core. Only the third one uses a language model.</text>
+<rect x="20" y="90" width="1080" height="190" rx="18" fill="#e3f4f1" fill-opacity="0.55" stroke="#0f766e" stroke-opacity="0.35"/>
+<circle cx="50" cy="120" r="15" fill="#0f766e"/>
+<text x="50" y="126" text-anchor="middle" font-size="17" font-weight="700" fill="#fff">1</text>
+<text x="76" y="126" font-size="19" font-weight="700" fill="#1c1f26">Live warnings: every 30 seconds</text>
+<rect x="906.4" y="104" width="173.6" height="28" rx="14" fill="#0f766e"/>
+<text x="993.2" y="123" text-anchor="middle" font-size="13" font-weight="700" letter-spacing="0.6" fill="#fff">NO LLM · CODE ONLY</text>
+<text x="76" y="146" font-size="13.5" fill="#5b6270">Detect the change, check it twice, tell only the people it touches.</text>
+<rect x="40" y="160" width="160" height="84" rx="12" fill="#1f2937" stroke="#7b8494" stroke-width="0"/>
+<text x="120" y="191" text-anchor="middle" font-size="16" font-weight="700" fill="#fff">Renfe real-time</text>
+<text x="120" y="211" text-anchor="middle" font-size="12.5" fill="#cbd5e1">alerts + trip updates</text>
+<text x="120" y="228" text-anchor="middle" font-size="12.5" fill="#cbd5e1">(public GTFS-RT)</text>
+<rect x="240" y="160" width="140" height="84" rx="12" fill="#ffffff" stroke="#7b8494" stroke-width="1.6"/>
+<text x="310" y="191" text-anchor="middle" font-size="16" font-weight="700" fill="#1c1f26">Poller</text>
+<text x="310" y="211" text-anchor="middle" font-size="12.5" fill="#5b6270">1 request per feed</text>
+<text x="310" y="228" text-anchor="middle" font-size="12.5" fill="#5b6270">backoff on errors</text>
+<rect x="420" y="160" width="140" height="84" rx="12" fill="#ffffff" stroke="#7b8494" stroke-width="1.6"/>
+<text x="490" y="191" text-anchor="middle" font-size="16" font-weight="700" fill="#1c1f26">Diff</text>
+<text x="490" y="211" text-anchor="middle" font-size="12.5" fill="#5b6270">what changed since</text>
+<text x="490" y="228" text-anchor="middle" font-size="12.5" fill="#5b6270">the last poll</text>
+<rect x="600" y="160" width="150" height="84" rx="12" fill="#ffffff" stroke="#7b8494" stroke-width="1.6"/>
+<text x="675" y="191" text-anchor="middle" font-size="16" font-weight="700" fill="#1c1f26">Confirm</text>
+<text x="675" y="211" text-anchor="middle" font-size="12.5" fill="#5b6270">a 2nd reading must</text>
+<text x="675" y="228" text-anchor="middle" font-size="12.5" fill="#5b6270">agree before alerting</text>
+<rect x="790" y="160" width="150" height="84" rx="12" fill="#ffffff" stroke="#7b8494" stroke-width="1.6"/>
+<text x="865" y="191" text-anchor="middle" font-size="16" font-weight="700" fill="#1c1f26">Relevance</text>
+<text x="865" y="211" text-anchor="middle" font-size="12.5" fill="#5b6270">your line + your section</text>
+<text x="865" y="228" text-anchor="middle" font-size="12.5" fill="#5b6270">once per user</text>
+<rect x="980" y="160" width="100" height="84" rx="12" fill="#e6f4fb" stroke="#229ed9" stroke-width="1.6"/>
+<text x="1030" y="191" text-anchor="middle" font-size="16" font-weight="700" fill="#1c1f26">Telegram</text>
+<text x="1030" y="211" text-anchor="middle" font-size="12.5" fill="#5b6270">silent card</text>
+<text x="1030" y="228" text-anchor="middle" font-size="12.5" fill="#5b6270">+ warning</text>
+<line x1="202" y1="202" x2="238" y2="202" stroke="#7b8494" stroke-width="2.2"  marker-end="url(#a)"/>
+<line x1="382" y1="202" x2="418" y2="202" stroke="#7b8494" stroke-width="2.2"  marker-end="url(#a)"/>
+<line x1="562" y1="202" x2="598" y2="202" stroke="#7b8494" stroke-width="2.2"  marker-end="url(#a)"/>
+<line x1="752" y1="202" x2="788" y2="202" stroke="#7b8494" stroke-width="2.2"  marker-end="url(#a)"/>
+<line x1="942" y1="202" x2="978" y2="202" stroke="#7b8494" stroke-width="2.2"  marker-end="url(#a)"/>
+<text x="56" y="268" font-size="12.5" fill="#5b6270">State is saved in Postgres: a restart does not resend recorded warnings. Feed down or stale: "no data since HH:MM", never "no incidents".</text>
+<rect x="20" y="300" width="1080" height="170" rx="18" fill="#fdf0dc" fill-opacity="0.55" stroke="#b45309" stroke-opacity="0.35"/>
+<circle cx="50" cy="330" r="15" fill="#b45309"/>
+<text x="50" y="336" text-anchor="middle" font-size="17" font-weight="700" fill="#fff">2</text>
+<text x="76" y="336" font-size="19" font-weight="700" fill="#1c1f26">Timetable changes: every night at 05:15</text>
+<rect x="906.4" y="314" width="173.6" height="28" rx="14" fill="#b45309"/>
+<text x="993.2" y="333" text-anchor="middle" font-size="13" font-weight="700" letter-spacing="0.6" fill="#fff">NO LLM · CODE ONLY</text>
+<text x="76" y="356" font-size="13.5" fill="#5b6270">Know days ahead that your usual train moves or stops serving your section.</text>
+<rect x="40" y="370" width="160" height="76" rx="12" fill="#1f2937" stroke="#7b8494" stroke-width="0"/>
+<text x="120" y="397" text-anchor="middle" font-size="16" font-weight="700" fill="#fff">Renfe timetable</text>
+<text x="120" y="417" text-anchor="middle" font-size="12.5" fill="#cbd5e1">static GTFS, daily</text>
+<text x="120" y="434" text-anchor="middle" font-size="12.5" fill="#cbd5e1">(downloaded daily)</text>
+<rect x="240" y="370" width="170" height="76" rx="12" fill="#ffffff" stroke="#7b8494" stroke-width="1.6"/>
+<text x="325" y="397" text-anchor="middle" font-size="16" font-weight="700" fill="#1c1f26">Timetable in memory</text>
+<text x="325" y="417" text-anchor="middle" font-size="12.5" fill="#5b6270">~2.9k schedules</text>
+<text x="325" y="434" text-anchor="middle" font-size="12.5" fill="#5b6270">+ their dates</text>
+<rect x="450" y="370" width="150" height="76" rx="12" fill="#ffffff" stroke="#7b8494" stroke-width="1.6"/>
+<text x="525" y="397" text-anchor="middle" font-size="16" font-weight="700" fill="#1c1f26">Diff vs yesterday</text>
+<text x="525" y="417" text-anchor="middle" font-size="12.5" fill="#5b6270">your train moved?</text>
+<text x="525" y="434" text-anchor="middle" font-size="12.5" fill="#5b6270">your days, your section</text>
+<rect x="640" y="370" width="150" height="76" rx="12" fill="#ffffff" stroke="#7b8494" stroke-width="1.6"/>
+<text x="715" y="397" text-anchor="middle" font-size="16" font-weight="700" fill="#1c1f26">Second download</text>
+<text x="715" y="417" text-anchor="middle" font-size="12.5" fill="#5b6270">confirmed by a later</text>
+<text x="715" y="434" text-anchor="middle" font-size="12.5" fill="#5b6270">daily download</text>
+<rect x="980" y="370" width="100" height="76" rx="12" fill="#e6f4fb" stroke="#229ed9" stroke-width="1.6"/>
+<text x="1030" y="397" text-anchor="middle" font-size="16" font-weight="700" fill="#1c1f26">Telegram</text>
+<text x="1030" y="417" text-anchor="middle" font-size="12.5" fill="#5b6270">heads-up</text>
+<text x="1030" y="434" text-anchor="middle" font-size="12.5" fill="#5b6270">days ahead</text>
+<line x1="202" y1="408" x2="238" y2="408" stroke="#7b8494" stroke-width="2.2"  marker-end="url(#a)"/>
+<line x1="412" y1="408" x2="448" y2="408" stroke="#7b8494" stroke-width="2.2"  marker-end="url(#a)"/>
+<line x1="602" y1="408" x2="638" y2="408" stroke="#7b8494" stroke-width="2.2"  marker-end="url(#a)"/>
+<line x1="792" y1="408" x2="978" y2="408" stroke="#7b8494" stroke-width="2.2"  marker-end="url(#a)"/>
+<rect x="20" y="490" width="1080" height="190" rx="18" fill="#eee8fb" fill-opacity="0.55" stroke="#6d28d9" stroke-opacity="0.35"/>
+<circle cx="50" cy="520" r="15" fill="#6d28d9"/>
+<text x="50" y="526" text-anchor="middle" font-size="17" font-weight="700" fill="#fff">3</text>
+<text x="76" y="526" font-size="19" font-weight="700" fill="#1c1f26">Questions: any time you ask</text>
+<rect x="906.4" y="504" width="173.6" height="28" rx="14" fill="#6d28d9"/>
+<text x="993.2" y="523" text-anchor="middle" font-size="13" font-weight="700" letter-spacing="0.6" fill="#fff">THE ONLY MODEL USE</text>
+<text x="76" y="546" font-size="13.5" fill="#5b6270">Spanish, Catalan or English. Facts come from tools over Renfe data, not from the model alone.</text>
+<rect x="40" y="556" width="160" height="84" rx="12" fill="#e6f4fb" stroke="#229ed9" stroke-width="1.6"/>
+<text x="120" y="587" text-anchor="middle" font-size="16" font-weight="700" fill="#1c1f26">You ask</text>
+<text x="120" y="607" text-anchor="middle" font-size="12.5" fill="#5b6270">"¿cómo voy a Sants</text>
+<text x="120" y="624" text-anchor="middle" font-size="12.5" fill="#5b6270">ahora?"</text>
+<rect x="240" y="556" width="190" height="84" rx="12" fill="#ffffff" stroke="#7b8494" stroke-width="1.6"/>
+<text x="335" y="587" text-anchor="middle" font-size="16" font-weight="700" fill="#1c1f26">Agent loop</text>
+<text x="335" y="607" text-anchor="middle" font-size="12.5" fill="#5b6270">hand-written, Claude Haiku 5.5</text>
+<text x="335" y="624" text-anchor="middle" font-size="12.5" fill="#5b6270">daily caps per user + global</text>
+<rect x="480" y="556" width="330" height="84" rx="12" fill="#ffffff" stroke="#6d28d9" stroke-width="1.6"/>
+<text x="645" y="578.5" text-anchor="middle" font-size="16" font-weight="700" fill="#1c1f26">Shared tools (packages/core)</text>
+<text x="645" y="598.5" text-anchor="middle" font-size="12.5" fill="#5b6270">find_station · departures</text>
+<text x="645" y="615.5" text-anchor="middle" font-size="12.5" fill="#5b6270">plan_journey · line_status</text>
+<text x="645" y="632.5" text-anchor="middle" font-size="12.5" fill="#5b6270">bot adds my_trips · MCP adds line_alerts</text>
+<rect x="860" y="556" width="220" height="84" rx="12" fill="#ffffff" stroke="#6d28d9" stroke-width="1.6"/>
+<text x="970" y="587" text-anchor="middle" font-size="16" font-weight="700" fill="#1c1f26">External AI assistants</text>
+<text x="970" y="607" text-anchor="middle" font-size="12.5" fill="#5b6270">Claude Code, Claude Desktop…</text>
+<text x="970" y="624" text-anchor="middle" font-size="12.5" fill="#5b6270">call the tools over MCP (stdio)</text>
+<line x1="202" y1="598" x2="238" y2="598" stroke="#7b8494" stroke-width="2.2"  marker-end="url(#a)"/>
+<line x1="432" y1="584" x2="478" y2="584" stroke="#7b8494" stroke-width="2.2" marker-end="url(#a)"/>
+<line x1="478" y1="614" x2="432" y2="614" stroke="#7b8494" stroke-width="2.2" marker-end="url(#a)"/>
+<text x="455" y="576" text-anchor="middle" font-size="11" font-weight="600" fill="#5b6270">calls</text>
+<text x="455" y="632" text-anchor="middle" font-size="11" font-weight="600" fill="#5b6270">data</text>
+<line x1="858" y1="598" x2="812" y2="598" stroke="#7b8494" stroke-width="2.2" stroke-dasharray="5 4" marker-end="url(#a)"/>
+<text x="335" y="660" text-anchor="middle" font-size="12.5" fill="#5b6270">answer back in Telegram, in your language</text>
+<rect x="20" y="700" width="1080" height="84" rx="18" fill="#e9edf3" fill-opacity="0.8" stroke="#334155" stroke-opacity="0.35"/>
+<text x="44" y="727" font-size="14" font-weight="700" fill="#334155" letter-spacing="0.6">SEEN FROM OUTSIDE</text>
+<rect x="260" y="714" width="250" height="60" rx="12" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<text x="385" y="741.5" text-anchor="middle" font-size="16" font-weight="700" fill="#1c1f26">Langfuse traces</text>
+<text x="385" y="761.5" text-anchor="middle" font-size="12.5" fill="#5b6270">1 per agent turn · 1 per warning</text>
+<rect x="550" y="714" width="260" height="60" rx="12" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<text x="680" y="741.5" text-anchor="middle" font-size="16" font-weight="700" fill="#1c1f26">Postgres</text>
+<text x="680" y="761.5" text-anchor="middle" font-size="12.5" fill="#5b6270">users · trips · watch state · cost ledger</text>
+<rect x="850" y="714" width="230" height="60" rx="12" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
+<text x="965" y="741.5" text-anchor="middle" font-size="16" font-weight="700" fill="#1c1f26">Dashboard</text>
+<text x="965" y="761.5" text-anchor="middle" font-size="12.5" fill="#5b6270">latency · cost · failures → traces</text>
+<line x1="812" y1="744" x2="848" y2="744" stroke="#7b8494" stroke-width="2.2"  marker-end="url(#a)"/>
+<text x="44" y="750" font-size="12.5" fill="#5b6270">Turns + warnings → Langfuse;</text>
+<text x="44" y="767" font-size="12.5" fill="#5b6270">poll metrics → Postgres.</text>
+</svg>
