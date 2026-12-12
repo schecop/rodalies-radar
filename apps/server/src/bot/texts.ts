@@ -84,6 +84,9 @@ export const nowOnSection = (items: string[]) =>
   `\n\n⚠️ <b>Ahora mismo en este tramo:</b>\n${items.join('\n')}`;
 export const askSectionForLine = (line: string) =>
   `¿Entre qué estaciones coges la ${esc(line)}? Por ejemplo: «de Gavà a Sants». Vigilo tu tramo, no la línea entera, para no avisarte de lo que no te afecta.`;
+/** "Toda la R2S" when Renfe's timetable runs that line under another label (F42). */
+export const askSectionNoWholeLine = (line: string) =>
+  `No puedo saber de dónde a dónde va la ${esc(line)} entera: en el horario de Renfe casi todos sus trenes salen ahora con otro nombre. ¿Entre qué estaciones la coges? Por ejemplo: «de Sant Vicenç de Calders a Passeig de Gràcia».`;
 export const lineSaved = (
   lines: string,
   from: string,

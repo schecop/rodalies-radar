@@ -21,8 +21,32 @@ import { tripScope, type TripScope } from './policy.ts';
 import type { Timetable } from './static.ts';
 
 /**
+ * A variant label below this share of its base line's trips is a leftover of a relabel, not a
+ * line: Renfe's 11 Dec 2026 file runs 2 R2S trips and 91 R2N ones against 8199 R2 (F42), while a
+ * variant that still is the line runs thousands.
+ */
+const STRAY_VARIANT_SHARE = 0.1;
+
+/**
+ * A letter variant ("R2S", "R2N") whose trains Renfe now runs under its base label (R2): gone from
+ * the timetable (F37) or left on a stray minority of trains (F42).
+ */
+export function isRelabelledVariant(timetable: Timetable, line: string): boolean {
+  const wanted = line.trim().toUpperCase().replace(/\s+/g, '');
+  if (!/\d[A-Z]$/.test(wanted)) return false;
+  const base = wanted.slice(0, -1);
+  let own = 0;
+  let baseTrips = 0;
+  for (const s of timetable.schedules.values())
+    if (s.line === wanted) own += s.dates.size;
+    else if (s.line === base) baseTrips += s.dates.size;
+  return baseTrips > 0 && own < baseTrips * STRAY_VARIANT_SHARE;
+}
+
+/**
  * The two ends of a whole line ("toda la R2S, de principio a fin"), as its longest run in the
- * timetable: a line watch over every station of it (F25). Null for a line with no trips.
+ * timetable: a line watch over every station of it (F25). Null for a line with no trips, and for
+ * a relabelled variant, so the bot asks for the section.
  */
 export function lineEnds(
   timetable: Timetable,
@@ -31,10 +55,19 @@ export function lineEnds(
   const known = new Set<string>();
   for (const s of timetable.schedules.values()) known.add(s.line);
   const [wanted, ...rest] = lineFamily(line, known);
-  // The line under its own label when Renfe publishes it. A variant it no longer does ("R2S",
-  // now R2, F38) has no whole line of its own: the base's longest run is the other branch, so the
-  // bot asks for the section instead.
-  const family = new Set(known.has(wanted!) ? [wanted] : /\d[A-Z]$/.test(wanted!) ? [] : rest);
+  // A relabelled variant ("R2S", now R2, F38) has no whole line of its own: the base's longest
+  // run may be the other branch, and the few trains Renfe still labels R2S or R2N run elsewhere
+  // (Reus → Sant Vicenç, Portbou → Granollers, F42), so their ends are not the stretch riders
+  // mean. Which part of the R2 was the Sud is not in the timetable: null.
+  const family = new Set(
+    isRelabelledVariant(timetable, wanted!)
+      ? []
+      : known.has(wanted!)
+        ? [wanted]
+        : /\d[A-Z]$/.test(wanted!)
+          ? []
+          : rest,
+  );
   let best: { line: string; stops: { stopId: string }[] } | null = null;
   for (const s of timetable.schedules.values())
     if (family.has(s.line) && (!best || s.stops.length > best.stops.length)) best = s;

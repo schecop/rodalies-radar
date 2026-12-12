@@ -551,13 +551,18 @@ export const PROFILES: Profile[] = [
     name: 'line-whole-line',
     steps: [
       '/viaje la R2S',
+      // F42: Renfe now runs the R2 Sud as R2 and keeps "R2S" on one stray Reus → Sant Vicenç
+      // train, so the timetable no longer says where the R2 Sud starts and ends: the bot asks
+      // for the section (it used to save the stray train's ends). The rider names it, and the
+      // watch is on the R2 that serves it.
       'cojo toda la linea, de principio a fin',
-      { tap: /Solo la R2S/ },
+      'de Sant Vicenç de Calders a Estació de França',
+      { tap: /^Solo la R2$/ },
       { tap: /Todo el día/ },
       { tap: /Todos los días/ },
     ],
-    expect: { trips: ['Sant Vicenç de Calders → Barcelona Estació de França LINE R2S mask 127'] },
-    never: [/agente/],
+    expect: { trips: ['Sant Vicenç de Calders → Barcelona Estació de França LINE R2 mask 127'] },
+    never: [/agente/, /Reus/],
   },
   {
     name: 'line-fix-lines-at-confirm',

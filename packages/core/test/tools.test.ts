@@ -4,6 +4,7 @@ import {
   compactForHistory,
   createTimetableBuilder,
   departuresOnDay,
+  isRelabelledVariant,
   lineEnds,
   lineFamily,
   planJourneys,
@@ -433,6 +434,43 @@ describe('agent tools', () => {
     };
     expect(lineEnds(relabelled, 'R2S')).toBeNull();
     expect(lineEnds(relabelled, 'R2')).toEqual({ line: 'R2', aId: '71705', bId: '71801' });
+  });
+
+  it('F42: a variant label left on one stray train is not the whole line', () => {
+    // The 11 Dec 2026 file: the R2 Sud runs as R2, and the one train still labelled R2S runs
+    // elsewhere (Reus → Sant Vicenç). Here: every R2S becomes R2 but one, cut to two stops off
+    // the corridor's ends.
+    const ids = [...tt.schedules.values()].filter((s) => s.line === 'R2S').map((s) => s.id);
+    expect(ids.length).toBeGreaterThan(10);
+    const strayId = ids[0];
+    const strayed = {
+      ...tt,
+      schedules: new Map(
+        [...tt.schedules].map(([id, s]) => [
+          id,
+          s.line !== 'R2S'
+            ? s
+            : id === strayId
+              ? { ...s, stops: s.stops.slice(1, 3) }
+              : { ...s, line: 'R2' },
+        ]),
+      ),
+    };
+    // Before F42: the stray train's ends. Now: null, so the bot asks for the section.
+    expect(lineEnds(strayed, 'R2S')).toBeNull();
+    expect(lineEnds(strayed, 'R2')).toEqual({ line: 'R2', aId: '71705', bId: '71801' });
+    // A variant that still is the line keeps its ends, even beside a few base trains.
+    const fewBase = {
+      ...tt,
+      schedules: new Map(
+        [...tt.schedules].map(([id, s]) => [id, id === strayId ? { ...s, line: 'R2' } : s]),
+      ),
+    };
+    expect(lineEnds(fewBase, 'R2S')).toEqual({ line: 'R2S', aId: '71705', bId: '71801' });
+    expect(isRelabelledVariant(strayed, 'r2 s')).toBe(true);
+    expect(isRelabelledVariant(fewBase, 'R2S')).toBe(false);
+    expect(isRelabelledVariant(strayed, 'R2')).toBe(false); // not a variant
+    expect(isRelabelledVariant(tt, 'R9S')).toBe(false); // no base line either
   });
 });
 

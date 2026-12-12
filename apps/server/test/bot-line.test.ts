@@ -330,7 +330,8 @@ describe('bot: line watches (a section at varying times)', () => {
 
   // F40 (11 Dec 2026): the watch request was left in the route, so the section was asked again.
   /** The same bot on a timetable with the R7 Fabra i Puig → Cerdanyola. */
-  const onR7 = async () => {
+  const onR7 = () => on(r7);
+  const on = async (tt: Timetable) => {
     const fake = fakeTelegram();
     sent = fake.sent;
     bot = createBot({
@@ -338,7 +339,7 @@ describe('bot: line watches (a section at varying times)', () => {
       token: 'test',
       repo,
       network: RODALIES,
-      timetable: () => r7,
+      timetable: () => tt,
       botInfo: BOT_INFO,
       now: () => NOW,
       ask: async ({ text }) => {
@@ -377,6 +378,32 @@ describe('bot: line watches (a section at varying times)', () => {
     expect(texts(sent)).toHaveLength(1);
     expect(last()).toMatch(/Fabra i Puig ↔ Cerdanyola del Vallès.*A qué horas sueles viajar/s);
     expect(asked).toEqual([]);
+  });
+
+  // F42 (12 Dec 2026): Renfe runs the R2 Sud as R2, and the one train still labelled R2S runs
+  // Reus → Sant Vicenç; "toda la línea" saved that train's ends instead of the R2 Sud.
+  it('F42: "toda la línea" of a variant left on one stray train asks for the section', async () => {
+    const r2s = [...timetable.schedules.values()].filter((s) => s.line === 'R2S');
+    const stray = r2s[0]!;
+    await on({
+      ...timetable,
+      schedules: new Map(
+        [...timetable.schedules].map(([id, s]) => [
+          id,
+          s.line !== 'R2S'
+            ? s
+            : s === stray
+              ? { ...s, stops: s.stops.slice(1, 3) }
+              : { ...s, line: 'R2' },
+        ]),
+      ),
+    });
+    await say('/viaje la R2 Sud');
+    await say('cojo toda la linea, de principio a fin');
+    expect(asked).toEqual([]);
+    expect(last()).toMatch(/R2S.*Entre qué estaciones/s);
+    await say('de Castelldefels a Sants');
+    expect(last()).toMatch(/A qué horas sueles viajar/);
   });
 
   it('F25: leaving /viaje tells the agent, so it does not say "use /viaje" blind', async () => {

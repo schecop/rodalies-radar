@@ -9,6 +9,7 @@ import {
   DAY_INITIALS,
   findStations,
   formatWindows,
+  isRelabelledVariant,
   lineEnds,
   lineScope,
   parseTimeWindows,
@@ -1216,6 +1217,14 @@ export function createBot(deps: BotDeps): Bot {
       draft.mode = 'line';
       await deps.repo.setDialog(user.id, { kind: 'trip', step: 'to', fromId: ends.aId, ...draft });
       await afterTo(ctx, user, ends.aId, end, draft);
+      return true;
+    }
+    // A variant Renfe now runs under its base label ("R2S" → R2) has no ends to take (F42): ask
+    // for the section, never save a stray train's run or hand the dialog to the agent.
+    if (whole && !ends && isRelabelledVariant(deps.timetable(), whole)) {
+      draft.mode = 'line';
+      await deps.repo.setDialog(user.id, { kind: 'trip', step: 'from', ...draft });
+      await ctx.reply(t.askSectionNoWholeLine(whole), html);
       return true;
     }
     const route = resolveRoute(stations(), req.route, deps.network);
